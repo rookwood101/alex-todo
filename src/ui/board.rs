@@ -1261,11 +1261,7 @@ impl BoardView {
         output: &mut BoardOutput,
     ) {
         let handle_owner = self.handle_owner(ui, geometry, context, canvas_rect);
-        // Containers paint first so their children are drawn on top.
-        let mut order: Vec<&Note> = context.board.notes.iter().collect();
-        order.sort_by_key(|note| !geometry.is_container(&note.id));
-
-        for note in order {
+        for note in paint_order(context.board, geometry) {
             let Some(screen) = geometry.screen_rect(&note.id, &self.camera, canvas_rect) else {
                 continue;
             };
@@ -1956,6 +1952,33 @@ fn hidden_done_notes(board: &Board) -> std::collections::HashSet<NoteId> {
 
 /// True when candidate is the note itself or one of its descendants, which
 /// would create a cycle on drop.
+/// Notes in paint order: every note after all of its ancestors, so a nested
+/// container's card never covers (or is covered by) the wrong note. Within a
+/// depth, containers come before leaves.
+fn paint_order<'a>(board: &'a Board, geometry: &Geometry) -> Vec<&'a Note> {
+    let mut order: Vec<(usize, bool, &Note)> = board
+        .notes
+        .iter()
+        .map(|note| (depth(board, note), !geometry.is_container(&note.id), note))
+        .collect();
+    order.sort_by_key(|(depth, leaf, _)| (*depth, *leaf));
+    order.into_iter().map(|(_, _, note)| note).collect()
+}
+
+/// Number of ancestors of `note` (capped, so a malformed cycle cannot hang).
+fn depth(board: &Board, note: &Note) -> usize {
+    let mut depth = 0;
+    let mut current = note.parent.as_deref();
+    while let Some(parent) = current {
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        current = board.note(parent).and_then(|note| note.parent.as_deref());
+    }
+    depth
+}
+
 fn is_ancestor_or_self(board: &Board, note: &str, candidate: &str) -> bool {
     if note == candidate {
         return true;
@@ -2764,6 +2787,29 @@ mod tests {
     fn store(name: &str) -> Store {
         let paths = StorePaths::from_home(scratch_dir(name));
         schema::open_board(&paths).expect("board opens")
+    }
+
+    #[test]
+    fn a_nested_container_paints_after_its_parent_whatever_the_load_order() {
+        let mut store = store("paint-order");
+        let outer = add_note(&mut store, "outer", None);
+        let inner = add_note(&mut store, "inner", Some(&outer));
+        let leaf = add_note(&mut store, "leaf", Some(&inner));
+        let mut board = Board::load(store.connection()).expect("load");
+        // Database order is sort_order then a random id; put the worst case first.
+        board.notes.sort_by_key(|note| match note.id.as_str() {
+            id if id == leaf => 0,
+            id if id == inner => 1,
+            _ => 2,
+        });
+        let geometry = Geometry::build(&board, 0, false);
+        let order: Vec<&str> = paint_order(&board, &geometry)
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect();
+        let at = |id: &str| order.iter().position(|o| *o == id).expect("painted");
+        assert!(at(&outer) < at(&inner), "{order:?}");
+        assert!(at(&inner) < at(&leaf), "{order:?}");
     }
 
     fn board_and_root(store: &mut Store) -> (Board, NoteId) {
