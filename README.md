@@ -96,6 +96,7 @@ all three binaries:
 | Click "+" in a container's header | New note inside that container |
 | Click the "!" slot / Ctrl+I | Toggle important (shown as a red "!") |
 | Ctrl+D / right-click → Due date… | Set or clear the due date of the selection (type a phrase, pick Today/Tomorrow/Next week/Weekend, or click a day in the calendar); the reminder follows the due date unless set separately |
+| Click a link in a note | Open it in the browser (links are blue and underlined) |
 | Drop files on a note / right-click → Attach file… | Attach files (copied into the board folder); the first image shows on the note; right-click → Attachments to open or remove |
 | Drag the dot on a note's right edge (shown on hover) | Draw an arrow to another note |
 | Right-click an arrow | Delete the link (or select it and press Delete) |

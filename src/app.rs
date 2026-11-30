@@ -145,6 +145,8 @@ pub struct RustboardApp {
     chat_was_busy: bool,
     /// An open "Attach file" dialog: the target note and the dialog's answer.
     file_pick: Option<(String, Receiver<std::io::Result<Vec<std::path::PathBuf>>>)>,
+    /// What the last "open" asked for, when not running full (tests).
+    pub(crate) last_opened: Option<String>,
 }
 
 impl RustboardApp {
@@ -197,6 +199,7 @@ impl RustboardApp {
             composer_height: chat::COMPOSER_CLEARANCE,
             chat_was_busy: false,
             file_pick: None,
+            last_opened: None,
         };
         app.composer.set_help_visible(app.config.show_syntax_help);
         if full {
@@ -748,6 +751,11 @@ impl RustboardApp {
     }
 
     fn open_with_system(&mut self, target: &str) {
+        // Test and headless apps record the request instead of launching apps.
+        if !self.full {
+            self.last_opened = Some(target.to_owned());
+            return;
+        }
         if let Err(error) = crate::attach::open_with_system(target) {
             self.set_status(format!("Cannot open {target}: {error}"), true);
         }
