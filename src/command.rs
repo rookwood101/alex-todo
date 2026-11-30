@@ -118,6 +118,18 @@ pub enum Command {
     Close {
         id: NoteId,
     },
+    /// Attach a file already stored in the attachments folder (see
+    /// [crate::attach::store_file]). The CLI and the app copy the file first.
+    Attach {
+        id: NoteId,
+        attachment: crate::attach::Attachment,
+    },
+    /// Remove the first attachment whose stored file is `file`. The stored
+    /// copy stays, so undo can bring it back.
+    Detach {
+        id: NoteId,
+        file: String,
+    },
     Delete {
         id: NoteId,
     },
@@ -163,6 +175,8 @@ impl Command {
             Self::Complete { .. } => "complete",
             Self::Reopen { .. } => "reopen",
             Self::Close { .. } => "close",
+            Self::Attach { .. } => "attach",
+            Self::Detach { .. } => "detach",
             Self::Delete { .. } => "delete",
             Self::Restore { .. } => "restore",
             Self::Pin { .. } => "pin",
@@ -535,6 +549,19 @@ fn resolve_container_path(
 
 /// Move `id` under `parent` (root when None), optionally before a sibling.
 /// Returns the number of rows written.
+fn write_attachments(
+    tx: &Transaction<'_>,
+    id: &str,
+    list: &[crate::attach::Attachment],
+) -> Result<(), CommandError> {
+    let json = serde_json::to_string(list).map_err(|error| invalid(error.to_string()))?;
+    tx.execute(
+        "UPDATE notes SET attachments = ?1 WHERE id = ?2 AND deleted_at_utc_ms IS NULL",
+        params![json, id],
+    )?;
+    Ok(())
+}
+
 fn set_parent(
     ctx: &mut Ctx<'_>,
     tx: &Transaction<'_>,
@@ -909,6 +936,30 @@ fn apply_one(
                   WHERE id = ?2 AND deleted_at_utc_ms IS NULL",
                 params![ctx.now, id],
             )?;
+            let after = reload_note(tx, id)?;
+            emit_note(ctx, tx, command, &before, &after)?;
+            Ok(effect_for(command, "note", id, 1))
+        }
+        Command::Attach { id, attachment } => {
+            let before = ensure_active_note(tx, id)?;
+            if attachment.file.contains(['/', '\\']) || attachment.file.starts_with('.') {
+                return Err(invalid("attachment file must be a bare stored file name"));
+            }
+            let mut list = before.attachments.clone();
+            list.push(attachment.clone());
+            write_attachments(tx, id, &list)?;
+            let after = reload_note(tx, id)?;
+            emit_note(ctx, tx, command, &before, &after)?;
+            Ok(effect_for(command, "note", id, 1))
+        }
+        Command::Detach { id, file } => {
+            let before = ensure_active_note(tx, id)?;
+            let mut list = before.attachments.clone();
+            let Some(index) = list.iter().position(|attachment| attachment.file == *file) else {
+                return Err(invalid(format!("note has no attachment {file}")));
+            };
+            list.remove(index);
+            write_attachments(tx, id, &list)?;
             let after = reload_note(tx, id)?;
             emit_note(ctx, tx, command, &before, &after)?;
             Ok(effect_for(command, "note", id, 1))
@@ -1631,6 +1682,68 @@ mod tests {
         assert_eq!(batches, 0);
         assert_eq!(events, 0);
         assert!(board(&store).notes.is_empty());
+    }
+
+    #[test]
+    fn attach_and_detach_edit_the_list_and_undo_restores_it() {
+        let mut store = store("cmd-attach");
+        let id = add(&mut store, "receipt");
+        let attachment = crate::attach::Attachment {
+            name: "scan.png".to_owned(),
+            file: "abc.png".to_owned(),
+            size: 3,
+        };
+        store
+            .apply(
+                &[Command::Attach {
+                    id: id.clone(),
+                    attachment: attachment.clone(),
+                }],
+                Actor::Human,
+                None,
+            )
+            .expect("attach");
+        assert_eq!(note(&store, &id).attachments, vec![attachment.clone()]);
+
+        store
+            .apply(
+                &[Command::Detach {
+                    id: id.clone(),
+                    file: "abc.png".to_owned(),
+                }],
+                Actor::Human,
+                None,
+            )
+            .expect("detach");
+        assert!(note(&store, &id).attachments.is_empty());
+        crate::history::undo_last(&mut store).expect("undo detach");
+        assert_eq!(note(&store, &id).attachments, vec![attachment]);
+
+        let bad = crate::attach::Attachment {
+            name: "x".to_owned(),
+            file: "../escape".to_owned(),
+            size: 0,
+        };
+        store
+            .apply(
+                &[Command::Attach {
+                    id: id.clone(),
+                    attachment: bad,
+                }],
+                Actor::Human,
+                None,
+            )
+            .expect_err("paths outside the folder are refused");
+        store
+            .apply(
+                &[Command::Detach {
+                    id,
+                    file: "missing".to_owned(),
+                }],
+                Actor::Human,
+                None,
+            )
+            .expect_err("detaching an unknown file is an error");
     }
 
     #[test]

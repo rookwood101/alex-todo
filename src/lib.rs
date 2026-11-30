@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod attach;
 pub mod camera;
 pub mod capture;
 pub mod command;

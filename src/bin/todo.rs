@@ -38,6 +38,7 @@ Commands:
          [--important yes|no] [--snooze WHEN] [--unsnooze]
   done ID                Mark a note done
   close ID               Close a note without doing it (won't do)
+  attach ID FILE...      Attach files to a note (copied into the board folder)
   reopen ID              Reopen a note (re-arms its reminder)
   delete ID              Soft-delete a note and its subtree
   restore ID             Restore a deleted subtree
@@ -141,6 +142,7 @@ fn dispatch(
         "add" => add(&mut store, args, json, &tz, out, err),
         "list" => list(&store, json, out),
         "show" => show(&store, args, json, out, err),
+        "attach" => attach(&mut store, paths.db(), args, json, out, err),
         "set" => set(&mut store, args, &tz, json, out, err),
         "done" | "complete" => simple(
             &mut store,
@@ -406,6 +408,15 @@ fn show(
         if let Some(parent) = &note.parent {
             writeln!(out, "parent:   {parent}").map_err(|error| error.to_string())?;
         }
+        for attachment in &note.attachments {
+            writeln!(
+                out,
+                "attached: {} ({})",
+                attachment.name,
+                rustboard::attach::size_label(attachment.size)
+            )
+            .map_err(|error| error.to_string())?;
+        }
         if note.important {
             writeln!(out, "important: yes").map_err(|error| error.to_string())?;
         }
@@ -501,6 +512,32 @@ fn simple(
 ) -> Result<i32, String> {
     let id = args.first().ok_or("this command needs a note id")?.clone();
     Ok(apply_commands(store, vec![build(id)], json, out, err))
+}
+
+fn attach(
+    store: &mut Store,
+    db: &std::path::Path,
+    args: &[String],
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32, String> {
+    let id = args.first().ok_or("attach needs a note id")?.clone();
+    let files = &args[1..];
+    if files.is_empty() {
+        return Err("attach needs at least one file".to_owned());
+    }
+    let dir = rustboard::attach::dir_for_db(db);
+    let mut commands = Vec::new();
+    for file in files {
+        let attachment = rustboard::attach::store_file(&dir, std::path::Path::new(file))
+            .map_err(|error| format!("cannot attach {file}: {error}"))?;
+        commands.push(Command::Attach {
+            id: id.clone(),
+            attachment,
+        });
+    }
+    Ok(apply_commands(store, commands, json, out, err))
 }
 
 fn snooze(

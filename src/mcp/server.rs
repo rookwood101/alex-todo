@@ -52,7 +52,7 @@ fn to_json<T: Serialize>(value: T) -> Result<Json<Value>, String> {
 impl BoardServer {
     /// List the board tables and their columns.
     #[tool(
-        description = "List the Rustboard tables and their columns. The five audit tables (batches, undo_targets, events, snapshots, schema_migrations) are read-only; notes and edges are read-write. A container is any note with children (notes.parent_id); the one Inbox has notes.role = 'inbox'. notes.important is 0 or 1. notes.closed = 1 marks a done note that was closed without being done (won't do). The groups table, notes.group_id and notes.priority are legacy and unused."
+        description = "List the Rustboard tables and their columns. The five audit tables (batches, undo_targets, events, snapshots, schema_migrations) are read-only; notes and edges are read-write. A container is any note with children (notes.parent_id); the one Inbox has notes.role = 'inbox'. notes.important is 0 or 1. notes.closed = 1 marks a done note that was closed without being done (won't do). notes.attachments is a JSON array of {name, file, size}; files live in the attachments folder next to the database. The groups table, notes.group_id and notes.priority are legacy and unused."
     )]
     async fn board_schema(&self) -> Result<Json<Value>, String> {
         to_json(tools::board_schema(&self.paths).map_err(|error| error.to_string())?)
@@ -195,7 +195,7 @@ mod tests {
             .and_then(|items| items.get("oneOf"))
             .and_then(serde_json::Value::as_array)
             .expect("command variants");
-        assert_eq!(variants.len(), 18, "every Command variant is described");
+        assert_eq!(variants.len(), 20, "every Command variant is described");
         let schema_text = serde_json::to_string(variants).expect("encode");
         assert!(
             !schema_text.contains("group") && !schema_text.contains("priority"),

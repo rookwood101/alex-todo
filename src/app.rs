@@ -143,6 +143,8 @@ pub struct RustboardApp {
     composer_height: f32,
     /// The chat was busy last frame (to refocus the composer when it settles).
     chat_was_busy: bool,
+    /// An open "Attach file" dialog: the target note and the dialog's answer.
+    file_pick: Option<(String, Receiver<std::io::Result<Vec<std::path::PathBuf>>>)>,
 }
 
 impl RustboardApp {
@@ -194,6 +196,7 @@ impl RustboardApp {
             full,
             composer_height: chat::COMPOSER_CLEARANCE,
             chat_was_busy: false,
+            file_pick: None,
         };
         app.composer.set_help_visible(app.config.show_syntax_help);
         if full {
@@ -644,6 +647,8 @@ impl RustboardApp {
         let output = self.canvas(ui);
         self.canvas_rect = output.canvas_rect;
         self.apply_board_output(output);
+        self.handle_dropped_files(&ctx);
+        self.poll_file_pick();
 
         if self.chat_visible() {
             let chat_output = self.show_chat(&ctx);
@@ -697,11 +702,13 @@ impl RustboardApp {
 
     fn canvas(&mut self, ui: &mut Ui) -> BoardOutput {
         let now = now_utc_ms();
+        let attachments_dir = crate::attach::dir_for_db(self.paths.db());
         let context = BoardContext {
             board: &self.board,
             now_utc_ms: now,
             tz: &self.board_tz,
             hide_done: self.config.hide_done,
+            attachments_dir: &attachments_dir,
         };
         egui::CentralPanel::no_frame()
             .show(ui, |ui| self.view.show(ui, &context))
@@ -709,6 +716,12 @@ impl RustboardApp {
     }
 
     fn apply_board_output(&mut self, output: BoardOutput) {
+        if let Some(target) = output.open.as_deref() {
+            self.open_with_system(target);
+        }
+        if let Some(id) = output.pick_files_for.clone() {
+            self.start_file_pick(id);
+        }
         if output.commands.is_empty() {
             return;
         }
@@ -731,6 +744,142 @@ impl RustboardApp {
         {
             self.view.edit_note(&self.board, id.clone());
             self.view.reveal(id);
+        }
+    }
+
+    fn open_with_system(&mut self, target: &str) {
+        if let Err(error) = crate::attach::open_with_system(target) {
+            self.set_status(format!("Cannot open {target}: {error}"), true);
+        }
+    }
+
+    /// Show the system file dialog on its own thread; [Self::poll_file_pick]
+    /// attaches what it returns.
+    fn start_file_pick(&mut self, id: String) {
+        if self.file_pick.is_some() {
+            return;
+        }
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::attach::pick_files());
+        });
+        self.file_pick = Some((id, receiver));
+    }
+
+    fn poll_file_pick(&mut self) {
+        let Some((id, receiver)) = &self.file_pick else {
+            return;
+        };
+        let Ok(result) = receiver.try_recv() else {
+            return;
+        };
+        let id = id.clone();
+        self.file_pick = None;
+        match result {
+            Ok(paths) => self.attach_files(Some(id), &paths),
+            Err(error) => self.set_status(format!("Cannot attach: {error}"), true),
+        }
+    }
+
+    /// Files dropped on the window attach to the note under the pointer, else
+    /// the single selected note, else a new Inbox note named after them.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let (dropped, pointer) = ctx.input(|input| {
+            let paths: Vec<std::path::PathBuf> = input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect();
+            (paths, input.pointer.latest_pos())
+        });
+        let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        if hovering {
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("rustboard.drop_hint"),
+            ))
+            .text(
+                self.canvas_rect.center_top() + vec2(0.0, 24.0),
+                Align2::CENTER_TOP,
+                "Drop on a note to attach (or anywhere for a new note)",
+                egui::FontId::proportional(16.0),
+                theme::ACCENT,
+            );
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        let target = pointer
+            .filter(|pos| self.canvas_rect.contains(*pos))
+            .and_then(|pos| {
+                self.view
+                    .note_at(&self.board, self.config.hide_done, pos, self.canvas_rect)
+            })
+            .or_else(|| self.view.single_selected().cloned());
+        self.attach_files(target, &dropped);
+    }
+
+    /// Copy `paths` into the attachments folder and attach them to `target`
+    /// (a new Inbox note when None).
+    pub(crate) fn attach_files(&mut self, target: Option<String>, paths: &[std::path::PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let dir = crate::attach::dir_for_db(self.paths.db());
+        let mut stored = Vec::new();
+        for path in paths {
+            match crate::attach::store_file(&dir, path) {
+                Ok(attachment) => stored.push(attachment),
+                Err(error) => {
+                    self.set_status(format!("Cannot attach {}: {error}", path.display()), true);
+                    return;
+                }
+            }
+        }
+        let id = match target {
+            Some(id) => id,
+            None => {
+                let text = stored
+                    .iter()
+                    .map(|attachment| attachment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let Some(applied) = self.apply_commands(
+                    vec![Command::AddNote {
+                        text,
+                        parent: None,
+                        container: None,
+                        at_root: false,
+                        due: None,
+                        remind: None,
+                        important: false,
+                        source: "human".to_owned(),
+                    }],
+                    "attach",
+                ) else {
+                    return;
+                };
+                let Some(id) = applied.new_ids.notes.first().cloned() else {
+                    return;
+                };
+                id
+            }
+        };
+        let count = stored.len();
+        let commands = stored
+            .into_iter()
+            .map(|attachment| Command::Attach {
+                id: id.clone(),
+                attachment,
+            })
+            .collect();
+        if self.apply_commands(commands, "attach").is_some() {
+            self.view.select_only(id.clone());
+            self.view.reveal(id);
+            let noun = if count == 1 { "file" } else { "files" };
+            self.set_status(format!("Attached {count} {noun}"), false);
         }
     }
 
@@ -1276,6 +1425,8 @@ fn history_description(entry: &history::UndoableBatch) -> String {
             "complete" => "Done",
             "reopen" => "Reopen",
             "close" => "Close",
+            "attach" => "Attach",
+            "detach" => "Remove attachment",
             "delete" => "Delete",
             "set_due" => "Due date",
             "set_remind" => "Reminder",

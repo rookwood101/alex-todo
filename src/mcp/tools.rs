@@ -272,6 +272,31 @@ impl JsonSchema for Command {
             one_of.push(command_variant(name, &[("id", note_id())], &["id"]));
         }
         one_of.push(command_variant(
+            "attach",
+            &[
+                ("id", note_id()),
+                ("attachment", json!({
+                    "type": "object",
+                    "description": "A file already stored in the board's attachments folder",
+                    "properties": {
+                        "name": {"type": "string", "description": "Original file name"},
+                        "file": {"type": "string", "description": "Stored file name (sha256.ext) inside the attachments folder"},
+                        "size": {"type": "integer"}
+                    },
+                    "required": ["name", "file"]
+                })),
+            ],
+            &["id", "attachment"],
+        ));
+        one_of.push(command_variant(
+            "detach",
+            &[
+                ("id", note_id()),
+                ("file", json!({"type": "string", "description": "Stored file name of the attachment to remove"})),
+            ],
+            &["id", "file"],
+        ));
+        one_of.push(command_variant(
             "pin",
             &[
                 ("id", note_id()),

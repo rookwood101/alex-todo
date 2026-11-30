@@ -98,6 +98,9 @@ pub struct Note {
     /// Finished without being done (won't do). Only set on done notes.
     #[serde(default)]
     pub closed: bool,
+    /// Attached files, in the order they were added.
+    #[serde(default)]
+    pub attachments: Vec<crate::attach::Attachment>,
     pub status: Status,
     pub source: String,
     pub due: Option<TimeSpec>,
@@ -215,7 +218,7 @@ const NOTE_COLUMNS: &str = "id, text, role, parent_id, layout_mode, pos_x, pos_y
      created_at_utc_ms, updated_at_utc_ms, deleted_at_utc_ms, version,
      due_local, due_tz, due_utc_ms,
      remind_local, remind_tz, remind_utc_ms, reminded_at_utc_ms,
-     snooze_local, snooze_tz, snooze_utc_ms, completed_at_utc_ms, closed";
+     snooze_local, snooze_tz, snooze_utc_ms, completed_at_utc_ms, closed, attachments";
 
 const GROUP_COLUMNS: &str =
     "id, name, color, sort_order, created_at_utc_ms, updated_at_utc_ms, deleted_at_utc_ms, version";
@@ -365,6 +368,7 @@ struct RawNote {
     snooze_utc_ms: Option<i64>,
     completed_at_utc_ms: Option<i64>,
     closed: i64,
+    attachments: String,
 }
 
 impl RawNote {
@@ -398,6 +402,7 @@ impl RawNote {
             snooze_utc_ms: row.get(25)?,
             completed_at_utc_ms: row.get(26)?,
             closed: row.get(27)?,
+            attachments: row.get(28)?,
         })
     }
 
@@ -427,6 +432,8 @@ impl RawNote {
             1 => true,
             value => return Err(bad(format!("closed must be 0 or 1, not {value}"))),
         };
+        let attachments = serde_json::from_str(&self.attachments)
+            .map_err(|error| bad(format!("bad attachments: {error}")))?;
         let pos = match (layout, self.pos_x, self.pos_y) {
             (LayoutMode::Pinned, Some(x), Some(y)) => Some(Point {
                 x: x as f32,
@@ -470,6 +477,7 @@ impl RawNote {
             important,
             inbox,
             closed,
+            attachments,
             status,
             source: self.source,
             due,
@@ -663,6 +671,7 @@ mod tests {
             color: 0,
             important: 0,
             closed: 0,
+            attachments: "[]".to_owned(),
             status: "open".to_owned(),
             source: "human".to_owned(),
             created_at_utc_ms: 1,
