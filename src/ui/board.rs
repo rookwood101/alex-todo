@@ -2943,7 +2943,7 @@ fn split_for_image(body: Rect, has_text: bool) -> (Rect, Rect) {
     )
 }
 
-/// The attachment chip at a sticky's bottom-right: "2 files".
+/// The attachment chip at a sticky's bottom-right: "📎 2".
 fn paint_attachment_chip(
     painter: &egui::Painter,
     card: Rect,
@@ -2956,13 +2956,7 @@ fn paint_attachment_chip(
     }
     let font_size = (11.0 * zoom).clamp(4.0, 14.0);
     let padding = (theme::NOTE_PADDING * zoom).max(2.0);
-    // The bundled fonts have no paperclip glyph, so the chip uses words.
-    let count = note.attachments.len();
-    let label = if count == 1 {
-        "1 file".to_owned()
-    } else {
-        format!("{count} files")
-    };
+    let label = format!("📎 {}", note.attachments.len());
     let galley = painter.layout_no_wrap(
         label,
         FontId::proportional(font_size),

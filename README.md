@@ -5,7 +5,7 @@ inbox. Notes tile recursively, a bottom-centre composer captures one line at a t
 embedded **Pi** agent can create, edit, link and schedule notes through an MCP tool server.
 Everything is local-first in one SQLite database with append-only history and infinite undo.
 
-Built with Rust, [egui/eframe](https://github.com/emilk/egui) on WGPU, <code>rusqlite</code>,
+Built with Rust, [egui/eframe](https://github.com/emilk/egui) on WGPU, the Inter and Noto Emoji fonts (OFL, in <code>assets/fonts</code>), <code>rusqlite</code>,
 <code>jiff</code>, and [Pi](https://docs.pi.dev/) 1.6.0 over its RPC mode.
 
 ![Rustboard running on Windows](docs/screenshot.png)
