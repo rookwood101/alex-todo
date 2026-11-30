@@ -214,7 +214,7 @@ pub enum ComposerChipKind {
 pub struct ComposerChip {
     /// Which field the chip belongs to.
     pub kind: ComposerChipKind,
-    /// Short human label, for example "#home", "!high", "due 2026-11-23 09:00".
+    /// Short human label, for example "#home", "!high", "due Mon 2026-11-23 09:00".
     pub label: String,
     /// True when this is a group name that does not exist yet.
     pub proposed: bool,
@@ -649,23 +649,19 @@ fn due_label(due: &TimeSpec, context: &ComposerContext<'_>) -> String {
     label
 }
 
-/// Formats an instant as YYYY-MM-DD HH:MM in the supplied IANA zone.
+/// Formats an instant as "Mon 2026-11-23 09:00" in the supplied IANA zone.
 fn format_in_zone(utc_ms: i64, tz: &str) -> Option<String> {
     let zone = TimeZone::get(tz).ok()?;
     let timestamp = Timestamp::from_millisecond(utc_ms).ok()?;
     let local = zone.to_datetime(timestamp);
-    Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        local.year(),
-        local.month(),
-        local.day(),
-        local.hour(),
-        local.minute()
-    ))
+    Some(local.strftime("%a %Y-%m-%d %H:%M").to_string())
 }
 
 /// Fallback display for a civil time that cannot be resolved.
 fn civil_label(local: &str) -> String {
+    if let Ok(civil) = local.parse::<jiff::civil::DateTime>() {
+        return civil.strftime("%a %Y-%m-%d %H:%M").to_string();
+    }
     let mut label = local.replacen('T', " ", 1);
     if label.len() > 16 {
         label.truncate(16);
@@ -1200,7 +1196,7 @@ mod tests {
 
         assert_eq!(chips[2].kind, ComposerChipKind::Due);
         assert!(
-            chips[2].label.contains("2026-11-23 09:00"),
+            chips[2].label.contains("Mon 2026-11-23 09:00"),
             "due should be shown in the board zone, got {:?}",
             chips[2].label
         );
