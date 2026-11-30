@@ -126,6 +126,9 @@ pub struct BoardView {
     pan_button: Option<PointerButton>,
     /// Decoded image attachments by stored file name (None = cannot decode).
     thumbnails: HashMap<String, Option<egui::TextureHandle>>,
+    /// Each painted note's text layout and screen origin, from the last paint,
+    /// so a click can find the link under the pointer.
+    body_galleys: HashMap<NoteId, (std::sync::Arc<egui::Galley>, Pos2)>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +214,7 @@ impl BoardView {
             reveal: None,
             pan_button: None,
             thumbnails: HashMap::new(),
+            body_galleys: HashMap::new(),
         }
     }
 
@@ -336,6 +340,15 @@ impl BoardView {
             .map(|(_, id)| id)
     }
 
+    /// Screen position of a byte offset in a note's painted text (test seam).
+    #[cfg(test)]
+    pub(crate) fn text_pos_for(&self, id: &str, byte: usize) -> Option<Pos2> {
+        let (galley, origin) = self.body_galleys.get(id)?;
+        let chars = galley.text()[..byte].chars().count();
+        let rect = galley.pos_from_cursor(egui::text::CCursor::new(chars));
+        Some(*origin + rect.center().to_vec2() + vec2(2.0, 0.0))
+    }
+
     /// True when an attachment decoded into a thumbnail (test seam).
     #[cfg(test)]
     pub(crate) fn has_thumbnail(&self, file: &str) -> bool {
@@ -436,6 +449,14 @@ impl BoardView {
             hovered_edge.as_deref(),
         );
         self.paint_notes(ui, &painter, context, &geometry, canvas_rect, &mut output);
+        if let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
+            && self.drag.is_none()
+            && on_board_layer(ui, pointer)
+            && let Some(id) = self.hit_note(&geometry, context, pointer, canvas_rect)
+            && self.link_at(&id, pointer).is_some()
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         self.paint_link_hint(ui, context, &geometry, canvas_rect);
         self.paint_drop_hint(ui, &geometry, canvas_rect);
         self.paint_marquee(ui, canvas_rect);
@@ -715,6 +736,10 @@ impl BoardView {
         }
 
         if let Some(id) = self.hit_note(geometry, context, pointer, canvas_rect) {
+            if !shift && let Some(url) = self.link_at(&id, pointer) {
+                output.open = Some(url);
+                return;
+            }
             if shift {
                 self.toggle_note(id);
                 return;
@@ -817,6 +842,35 @@ impl BoardView {
             .expand(2.0)
             .contains(pointer)
             .then_some(id)
+    }
+
+    /// The URL of the link under a screen point in a painted note's text.
+    fn link_at(&self, id: &str, pointer: Pos2) -> Option<String> {
+        let (galley, origin) = self.body_galleys.get(id)?;
+        let local = pointer - *origin;
+        if !galley.rect.expand(1.0).contains(local.to_pos2()) {
+            return None;
+        }
+        let cursor = galley.cursor_from_pos(local);
+        // The cursor sits between characters; the glyph under the pointer is
+        // the one whose box holds it, so check the characters on both sides.
+        let text = galley.text();
+        let links = find_links(text);
+        [cursor.index.saturating_sub(1), cursor.index]
+            .into_iter()
+            .filter_map(|char_index| {
+                let byte = text.char_indices().nth(char_index.into())?.0;
+                let glyph = galley.pos_from_cursor(egui::text::CCursor::new(char_index));
+                let next = galley.pos_from_cursor(egui::text::CCursor::new(char_index + 1));
+                let glyph_box = Rect::from_min_max(glyph.min, pos2(next.min.x, glyph.max.y));
+                (glyph_box.contains(local.to_pos2()) || glyph_box.width() <= 0.0).then_some(byte)
+            })
+            .find_map(|byte| {
+                links
+                    .iter()
+                    .find(|link| link.range.contains(&byte))
+                    .map(|link| link.url.clone())
+            })
     }
 
     /// The decoded thumbnail for an image attachment, loaded on first use.
@@ -1450,6 +1504,7 @@ impl BoardView {
     ) {
         let handle_owner = self.handle_owner(ui, geometry, context, canvas_rect);
         self.editor_rect = None;
+        self.body_galleys.clear();
         for note in paint_order(context.board, geometry) {
             let Some(screen) = geometry.screen_rect(&note.id, &self.camera, canvas_rect) else {
                 continue;
@@ -1596,8 +1651,8 @@ impl BoardView {
                 }
                 (rect, BODY_TEXT_MAX)
             };
-            if !editing {
-                paint_body_text(
+            if !editing
+                && let Some(laid_out) = paint_body_text(
                     painter,
                     body,
                     &note.text,
@@ -1607,7 +1662,9 @@ impl BoardView {
                     // Closed notes are dimmed but not struck through.
                     done && !note.closed,
                     canvas_rect,
-                );
+                )
+            {
+                self.body_galleys.insert(note.id.clone(), laid_out);
             }
 
             // The card's context menu registers before the editor so the text
@@ -2932,13 +2989,69 @@ fn paint_attachment_chip(
     Some(pill)
 }
 
+/// A web link inside note text: its byte range and the URL it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TextLink {
+    range: std::ops::Range<usize>,
+    url: String,
+}
+
+/// The http(s):// and www. links in `text`. Brackets or quotes stuck to the
+/// front of a word, and the punctuation that usually ends a sentence ("see
+/// https://x.com."), are not part of the link.
+fn find_links(text: &str) -> Vec<TextLink> {
+    let mut links = Vec::new();
+    let mut offset = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let start = offset;
+        offset += word.len();
+        let word = word.trim_end();
+        let core = word.trim_start_matches(['(', '[', '{', '"', '\'', '<']);
+        let lead = word.len() - core.len();
+        let core =
+            core.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '>']);
+        let lower = core.to_ascii_lowercase();
+        let url = if ["http://", "https://"]
+            .iter()
+            .any(|prefix| lower.len() > prefix.len() && lower.starts_with(prefix))
+        {
+            core.to_owned()
+        } else if lower.len() > 4 && lower.starts_with("www.") {
+            format!("https://{core}")
+        } else {
+            continue;
+        };
+        let begin = start + lead;
+        links.push(TextLink {
+            range: begin..begin + core.len(),
+            url,
+        });
+    }
+    links
+}
+
+/// Colour of links in note text: a dark blue that reads on every sticky.
+fn link_color(text_color: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(0x1d, 0x4e, 0xd8, text_color.a())
+}
+
 fn body_job(text: &str, size: f32, color: Color32, wrap_width: f32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        FontId::proportional(size),
-        color,
-        wrap_width,
-    );
+    let font_id = FontId::proportional(size);
+    let plain = egui::TextFormat::simple(font_id.clone(), color);
+    let link = egui::TextFormat {
+        color: link_color(color),
+        underline: Stroke::new((size * 0.06).max(0.5), link_color(color)),
+        ..egui::TextFormat::simple(font_id, color)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    for found in find_links(text) {
+        job.append(&text[at..found.range.start], 0.0, plain.clone());
+        job.append(&text[found.range.clone()], 0.0, link.clone());
+        at = found.range.end;
+    }
+    job.append(&text[at..], 0.0, plain);
+    job.wrap.max_width = wrap_width;
     job.halign = egui::Align::Center;
     // The editor keeps trailing spaces while typing; keep them here too so the
     // text does not move when editing starts or ends.
@@ -3016,9 +3129,9 @@ fn paint_body_text(
     color: Color32,
     done: bool,
     clip: Rect,
-) {
+) -> Option<(std::sync::Arc<egui::Galley>, Pos2)> {
     if text.trim().is_empty() || rect.width() < 2.0 || rect.height() < 2.0 {
-        return;
+        return None;
     }
     let size = fit_font_size(painter, text, rect, max, zoom);
     let galley = painter.layout_job(body_job(text, size, color, rect.width()));
@@ -3033,7 +3146,8 @@ fn paint_body_text(
             }
         }
     }
-    painter.galley(origin, galley, color);
+    painter.galley(origin, galley.clone(), color);
+    Some((galley, origin))
 }
 
 /// Opacity for a note: only an active snooze dims it.
@@ -3140,6 +3254,20 @@ mod tests {
             );
             assert!(galley.size().x <= rect.width() + 0.5, "{:?}", galley.size());
         });
+    }
+
+    #[test]
+    fn links_are_found_without_surrounding_punctuation() {
+        let text = "See https://example.com/a?b=1. and (www.rust-lang.org), not http:// or wwwx";
+        let links = find_links(text);
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(&text[links[0].range.clone()], "https://example.com/a?b=1");
+        assert_eq!(links[0].url, "https://example.com/a?b=1");
+        assert_eq!(&text[links[1].range.clone()], "www.rust-lang.org");
+        assert_eq!(links[1].url, "https://www.rust-lang.org");
+        let job = body_job(text, 12.0, Color32::BLACK, 200.0);
+        assert_eq!(job.text, text, "highlighting keeps the text unchanged");
+        assert!(job.sections.len() >= 4);
     }
 
     #[test]

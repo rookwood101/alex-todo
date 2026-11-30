@@ -1002,3 +1002,35 @@ fn files_attached_with_no_target_become_a_new_inbox_note() {
         .expect("inbox");
     assert_eq!(note.parent.as_deref(), Some(inbox.id.as_str()));
 }
+
+#[test]
+fn clicking_a_link_in_a_note_opens_it_and_plain_text_still_selects() {
+    let mut headless = Headless::new("app-click-link");
+    add_note(&mut headless.app, "docs https://example.com/page here");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    let on_link = headless
+        .app
+        .view
+        .text_pos_for(&id, "docs https://exa".len())
+        .expect("text painted");
+    headless.click(on_link);
+    assert_eq!(
+        headless.app.last_opened.as_deref(),
+        Some("https://example.com/page")
+    );
+    assert!(
+        headless.app.view.selected.is_empty(),
+        "a link click does not select"
+    );
+
+    let on_word = headless
+        .app
+        .view
+        .text_pos_for(&id, 1)
+        .expect("text painted");
+    headless.app.last_opened = None;
+    headless.click(on_word);
+    assert_eq!(headless.app.last_opened, None);
+    assert_eq!(headless.app.view.selected, vec![id]);
+}
