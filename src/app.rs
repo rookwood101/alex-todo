@@ -651,6 +651,7 @@ impl RustboardApp {
         self.canvas_rect = output.canvas_rect;
         self.apply_board_output(output);
         self.handle_dropped_files(&ctx);
+        self.handle_pasted_images(&ctx);
         self.poll_file_pick();
 
         if self.chat_visible() {
@@ -829,6 +830,55 @@ impl RustboardApp {
         self.attach_files(target, &dropped);
     }
 
+    /// A pasted image (Ctrl+V with an image on the clipboard) attaches to the
+    /// note being edited, else the single selected note, else a new Inbox note.
+    fn handle_pasted_images(&mut self, ctx: &egui::Context) {
+        let images: Vec<Arc<egui::ColorImage>> = ctx.input_mut(|input| {
+            let mut images = Vec::new();
+            input.events.retain(|event| match event {
+                egui::Event::PasteImage(image) => {
+                    images.push(image.clone());
+                    false
+                }
+                _ => true,
+            });
+            images
+        });
+        if images.is_empty() {
+            return;
+        }
+        let target = self
+            .view
+            .editing_note()
+            .or_else(|| self.view.single_selected())
+            .cloned();
+        let dir = crate::attach::dir_for_db(self.paths.db());
+        let mut stored = Vec::new();
+        for image in images {
+            let name = format!("Pasted image {}.png", self.local_stamp());
+            match encode_png(&image).and_then(|png| crate::attach::store_bytes(&dir, &name, &png)) {
+                Ok(attachment) => stored.push(attachment),
+                Err(error) => {
+                    self.set_status(format!("Cannot paste the image: {error}"), true);
+                    return;
+                }
+            }
+        }
+        self.attach_stored(target, stored);
+    }
+
+    /// "2026-11-30 11.40.05" in the board zone, for pasted file names.
+    fn local_stamp(&self) -> String {
+        let zone = jiff::tz::TimeZone::get(&self.board_tz).unwrap_or(jiff::tz::TimeZone::UTC);
+        jiff::Timestamp::from_millisecond(now_utc_ms())
+            .map(|now| {
+                zone.to_datetime(now)
+                    .strftime("%Y-%m-%d %H.%M.%S")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+
     /// Copy `paths` into the attachments folder and attach them to `target`
     /// (a new Inbox note when None).
     pub(crate) fn attach_files(&mut self, target: Option<String>, paths: &[std::path::PathBuf]) {
@@ -845,6 +895,14 @@ impl RustboardApp {
                     return;
                 }
             }
+        }
+        self.attach_stored(target, stored);
+    }
+
+    /// Attach already-stored files to `target` (a new Inbox note when None).
+    fn attach_stored(&mut self, target: Option<String>, stored: Vec<crate::attach::Attachment>) {
+        if stored.is_empty() {
+            return;
         }
         let id = match target {
             Some(id) => id,
@@ -1400,6 +1458,23 @@ impl eframe::App for RustboardApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::CANVAS_BG.to_normalized_gamma_f32()
     }
+}
+
+/// PNG bytes for a pasted clipboard image.
+fn encode_png(image: &egui::ColorImage) -> std::io::Result<Vec<u8>> {
+    let [width, height] = image.size;
+    let rgba: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+        .collect();
+    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, rgba)
+        .ok_or_else(|| std::io::Error::other("clipboard image has the wrong size"))?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    buffer
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(std::io::Error::other)?;
+    Ok(png.into_inner())
 }
 
 /// Rows shown in the History window.

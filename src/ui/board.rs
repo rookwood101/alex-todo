@@ -1630,23 +1630,35 @@ impl BoardView {
                     rect.max.y = rect.max.y.min(attach_chip.top() - 2.0 * self.camera.zoom);
                     rect.max.y = rect.max.y.max(rect.min.y);
                 }
-                let thumbnail = note
+                let images: Vec<crate::attach::Attachment> = note
                     .attachments
                     .iter()
-                    .find(|attachment| attachment.is_image())
-                    .and_then(|attachment| self.thumbnail(ui.ctx(), context, attachment));
-                if let Some(texture) = thumbnail {
+                    .filter(|attachment| attachment.is_image())
+                    .cloned()
+                    .collect();
+                let textures: Vec<egui::TextureHandle> = images
+                    .iter()
+                    .filter_map(|attachment| self.thumbnail(ui.ctx(), context, attachment))
+                    .collect();
+                if !textures.is_empty() {
                     let has_text = !note.text.trim().is_empty() || editing;
                     let (image_area, text_area) = split_for_image(rect, has_text);
-                    let size = texture.size_vec2();
-                    let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
-                    let image_rect = Rect::from_center_size(image_area.center(), size * scale);
-                    painter.image(
-                        texture.id(),
-                        image_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE.gamma_multiply(opacity),
-                    );
+                    let gap = 4.0 * self.camera.zoom;
+                    for (texture, cell) in
+                        textures
+                            .iter()
+                            .zip(gallery_cells(image_area, textures.len(), gap))
+                    {
+                        let size = texture.size_vec2();
+                        let scale = (cell.width() / size.x).min(cell.height() / size.y);
+                        let image_rect = Rect::from_center_size(cell.center(), size * scale);
+                        painter.image(
+                            texture.id(),
+                            image_rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE.gamma_multiply(opacity),
+                        );
+                    }
                     rect = text_area;
                 }
                 (rect, BODY_TEXT_MAX)
@@ -2928,6 +2940,29 @@ fn load_thumbnail(
     ))
 }
 
+/// A near-square grid of `count` equal cells filling `area`, row by row.
+fn gallery_cells(area: Rect, count: usize, gap: f32) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let cols = (count as f32).sqrt().ceil() as usize;
+    let rows = count.div_ceil(cols);
+    let width = ((area.width() - gap * (cols - 1) as f32) / cols as f32).max(0.0);
+    let height = ((area.height() - gap * (rows - 1) as f32) / rows as f32).max(0.0);
+    (0..count)
+        .map(|index| {
+            let (row, col) = (index / cols, index % cols);
+            Rect::from_min_size(
+                pos2(
+                    area.left() + col as f32 * (width + gap),
+                    area.top() + row as f32 * (height + gap),
+                ),
+                vec2(width, height),
+            )
+        })
+        .collect()
+}
+
 /// Split a sticky's body between an image (top) and its text (below).
 fn split_for_image(body: Rect, has_text: bool) -> (Rect, Rect) {
     if !has_text {
@@ -3262,6 +3297,20 @@ mod tests {
         let job = body_job(text, 12.0, Color32::BLACK, 200.0);
         assert_eq!(job.text, text, "highlighting keeps the text unchanged");
         assert!(job.sections.len() >= 4);
+    }
+
+    #[test]
+    fn the_gallery_tiles_every_image_inside_the_area() {
+        let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 100.0));
+        let cells = gallery_cells(area, 5, 4.0);
+        assert_eq!(cells.len(), 5);
+        // Five images: three columns, two rows.
+        assert_eq!(cells[0].top(), cells[2].top());
+        assert!(cells[3].top() > cells[0].bottom());
+        for cell in &cells {
+            assert!(area.expand(0.01).contains_rect(*cell), "{cell:?}");
+        }
+        assert_eq!(gallery_cells(area, 1, 4.0), vec![area]);
     }
 
     #[test]
