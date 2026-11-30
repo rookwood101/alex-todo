@@ -2495,8 +2495,9 @@ fn border_point(rect: Rect, from: Pos2) -> Pos2 {
 const BODY_TEXT_MAX: f32 = 32.0;
 /// Largest container text size, in world units: below a sticky's text.
 const CONTAINER_TEXT_MAX: f32 = 20.0;
-/// Smallest note text size, in world units.
-const BODY_TEXT_MIN: f32 = 8.0;
+/// Smallest note text size, in world units. Small enough that any realistic
+/// text fits its note; zoom in to read it.
+const BODY_TEXT_MIN: f32 = 0.05;
 
 /// The area a sticky's body text fills: below the corner controls and above
 /// the due chip or snooze mark.
@@ -2569,7 +2570,8 @@ fn body_editor<'t>(
 /// The largest font size (in screen points) at which `text` fits `rect`
 /// when wrapped, searched in world units so the result scales with zoom.
 fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
-    let screen = |world: f32| (world * zoom).max(1.0);
+    // Never 0: egui cannot lay out a zero-size font.
+    let screen = |world: f32| (world * zoom).max(0.01);
     if text.trim().is_empty() {
         return screen(max);
     }
@@ -2581,16 +2583,17 @@ fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom
     if fits(max) {
         return screen(max);
     }
-    let (mut low, mut high) = (BODY_TEXT_MIN, max);
-    for _ in 0..7 {
+    // Bisect in log space: the range spans several orders of magnitude.
+    let (mut low, mut high) = (BODY_TEXT_MIN.ln(), max.ln());
+    for _ in 0..12 {
         let mid = (low + high) * 0.5;
-        if fits(mid) {
+        if fits(mid.exp()) {
             low = mid;
         } else {
             high = mid;
         }
     }
-    screen(low)
+    screen(low.exp())
 }
 
 /// Paint a note's whole text, centred and sized to fill `rect`.
@@ -2710,6 +2713,23 @@ mod tests {
             let galley = painter.layout_job(body_job(text, long, Color32::WHITE, rect.width()));
             assert!(galley.size().y <= rect.height() + 0.5);
             assert!(galley.size().x <= rect.width() + 0.5);
+        });
+    }
+
+    #[test]
+    fn very_long_text_keeps_shrinking_until_it_all_fits() {
+        with_painter(|painter| {
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(232.0, 110.0));
+            let text = "a long sentence with plenty of words in it. ".repeat(60);
+            let size = fit_font_size(painter, &text, rect, BODY_TEXT_MAX, 1.0);
+            assert!(size < 8.0, "{size}");
+            let galley = painter.layout_job(body_job(&text, size, Color32::WHITE, rect.width()));
+            assert!(
+                galley.size().y <= rect.height() + 0.5,
+                "{:?}",
+                galley.size()
+            );
+            assert!(galley.size().x <= rect.width() + 0.5, "{:?}", galley.size());
         });
     }
 
