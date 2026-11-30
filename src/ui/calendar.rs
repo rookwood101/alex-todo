@@ -83,7 +83,7 @@ pub fn show(
     let mut picked = None;
     ui.horizontal(|ui| {
         if ui
-            .small_button("<")
+            .small_button("◀")
             .on_hover_text("Previous month")
             .clicked()
             && let Ok(month) = state.month.checked_sub(jiff::Span::new().months(1))
@@ -95,7 +95,7 @@ pub fn show(
                 .strong()
                 .size(13.0),
         );
-        if ui.small_button(">").on_hover_text("Next month").clicked()
+        if ui.small_button("▶").on_hover_text("Next month").clicked()
             && let Ok(month) = state.month.checked_add(jiff::Span::new().months(1))
         {
             state.month = month;

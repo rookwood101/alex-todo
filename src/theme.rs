@@ -86,7 +86,59 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
     ctx.set_visuals(visuals);
+    ctx.set_fonts(fonts());
+}
+
+/// Inter for all text, with Noto Emoji as the fallback for emoji and symbols
+/// (egui draws glyphs in one colour, so the emoji font is monochrome). Both
+/// are OFL-licensed; see assets/fonts.
+pub fn fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
+
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "noto-emoji".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/NotoEmoji-Regular.ttf"
+        ))),
+    );
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, "inter".to_owned());
+    proportional.push("noto-emoji".to_owned());
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .push("noto-emoji".to_owned());
+    fonts
 }
 
 /// The red "!" that marks an important note.
 pub const IMPORTANT: Color32 = Color32::from_rgb(0xef, 0x4b, 0x4b);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::FontId;
+
+    #[test]
+    fn the_bundled_fonts_cover_emoji_and_arrows() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for c in ['A', '📎', '◀', '▶', '✓', '🔗'] {
+            assert!(
+                ctx.fonts_mut(|fonts| fonts.has_glyph(&FontId::proportional(12.0), c)),
+                "{c} is missing"
+            );
+        }
+    }
+}
