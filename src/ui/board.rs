@@ -981,6 +981,31 @@ impl BoardView {
         if enter && let Some(id) = self.single_selected().cloned() {
             self.edit_note(context.board, id);
         }
+        // Typing with one note selected opens its editor and appends the text.
+        // Whitespace alone does not count: Space is held to pan.
+        if let Some(id) = self.single_selected().cloned() {
+            let typed: String = ctx.input_mut(|input| {
+                let typed: String = input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if typed.trim().is_empty() {
+                    return String::new();
+                }
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Text(_)));
+                typed
+            });
+            if !typed.is_empty() {
+                self.edit_note(context.board, id);
+                self.edit_buffer.push_str(&typed);
+            }
+        }
         if toggle_done {
             output
                 .commands

@@ -83,6 +83,7 @@ all three binaries:
 | Right-drag, middle-drag or Space+drag | Pan the canvas |
 | Click a note or arrow | Select it |
 | Click a selected note, double-click or Enter | Edit the note inline |
+| Type with one note selected | Edit the note; the typed text is added at the end |
 | Shift+click | Add to or remove from the selection |
 | Drag on empty canvas | Select the notes inside the box |
 | Ctrl+A | Select all notes |
