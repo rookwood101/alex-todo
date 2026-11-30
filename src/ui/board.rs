@@ -3130,8 +3130,8 @@ fn body_layouter(
     }
 }
 
-/// The body layout at the current zoom, with its line breaks decided at zoom
-/// 1. Letter widths do not scale exactly with zoom (hinting, pixel rounding),
+/// The body layout at the current zoom, with its line breaks decided at
+/// zoom 1. Letter widths do not scale exactly with zoom (hinting, pixel rounding),
 /// so wrapping at the screen width moves words between lines as the zoom
 /// changes. Instead the text is wrapped once in world units and each wrap
 /// point's space becomes a newline, so the text only grows and shrinks. The
@@ -3192,6 +3192,7 @@ fn body_editor<'t>(
 /// when wrapped. The search lays the text out at zoom 1 (world units), so its
 /// layouts stay in egui's cache while the user zooms; only the final layout
 /// at the screen size changes with zoom.
+#[cfg(test)]
 fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
     // Never 0 (egui cannot lay out a zero-size font) and never so large that
     // glyphs cannot be rasterized; deep zoom shows a few big letters anyway.
