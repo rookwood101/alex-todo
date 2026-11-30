@@ -1,8 +1,10 @@
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-pub const MIN_ZOOM: f32 = 0.25;
-pub const MAX_ZOOM: f32 = 2.5;
+/// Zoom has no user-facing limits. These guards only keep the camera inside
+/// what f32 world coordinates can represent; nobody reaches them by scrolling.
+pub const MIN_ZOOM: f32 = 1e-6;
+pub const MAX_ZOOM: f32 = 1e6;
 
 const FIT_PADDING_SCREEN: f32 = 72.0;
 const GRID_BASE_STEP: f32 = 32.0;
@@ -78,7 +80,7 @@ impl Camera {
     pub fn grid_step(&self) -> f32 {
         let mut step = GRID_BASE_STEP;
         let mut guard = 0;
-        while step * self.zoom < GRID_MIN_SCREEN_STEP && guard < 32 {
+        while step * self.zoom < GRID_MIN_SCREEN_STEP && guard < 64 {
             step *= 2.0;
             guard += 1;
         }
@@ -142,12 +144,15 @@ mod tests {
     }
 
     #[test]
-    fn zoom_is_clamped() {
+    fn zoom_goes_far_beyond_the_old_limits_but_stays_finite() {
         let mut camera = Camera::default();
         camera.zoom_at(pos2(640.0, 400.0), canvas(), 1000.0);
-        assert_eq!(camera.zoom, MAX_ZOOM);
-        camera.zoom_at(pos2(640.0, 400.0), canvas(), 0.00001);
-        assert_eq!(camera.zoom, MIN_ZOOM);
+        assert_eq!(camera.zoom, 1000.0);
+        camera.zoom = 1.0;
+        camera.zoom_at(pos2(640.0, 400.0), canvas(), 0.001);
+        assert_eq!(camera.zoom, 0.001);
+        camera.zoom_at(pos2(640.0, 400.0), canvas(), 1e-12);
+        assert!(camera.zoom > 0.0 && camera.zoom.is_finite());
     }
 
     #[test]
