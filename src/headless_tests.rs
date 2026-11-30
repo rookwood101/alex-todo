@@ -829,3 +829,56 @@ fn typing_with_a_note_selected_opens_the_editor_and_appends() {
         "milk& eggs"
     );
 }
+
+#[test]
+fn a_containers_plus_button_adds_a_note_inside_it_and_edits_it() {
+    let mut headless = Headless::new("app-container-plus");
+    add_note(&mut headless.app, "project");
+    headless.run_frame(Vec::new());
+    let project = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .find(|note| note.text == "project")
+        .expect("note")
+        .id
+        .clone();
+    headless.app.new_note_in(Some(project.clone()));
+    headless.key(Key::Escape);
+    headless.key(Key::Escape);
+    let children_before = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .filter(|note| note.parent.as_deref() == Some(project.as_str()))
+        .count();
+
+    let plus = headless
+        .app
+        .view
+        .add_button_center_for(&headless.app.board, &project, headless.app.canvas_rect)
+        .expect("plus on screen");
+    headless.click(plus);
+
+    let new = headless.app.view.editing_note().cloned().expect("editing");
+    assert_eq!(
+        headless
+            .app
+            .board
+            .note(&new)
+            .expect("note")
+            .parent
+            .as_deref(),
+        Some(project.as_str())
+    );
+    let children_after = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .filter(|note| note.parent.as_deref() == Some(project.as_str()))
+        .count();
+    assert_eq!(children_after, children_before + 1);
+}

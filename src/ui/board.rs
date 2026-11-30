@@ -302,6 +302,26 @@ impl BoardView {
         Geometry::build(board, 0, false).screen_rect(id, &self.camera, canvas)
     }
 
+    /// Centre of a container's "+" slot (test seam for the app tests).
+    #[cfg(test)]
+    pub(crate) fn add_button_center_for(
+        &self,
+        board: &Board,
+        id: &str,
+        canvas: Rect,
+    ) -> Option<Pos2> {
+        let screen = self.screen_rect_for(board, id, canvas)?;
+        let inbox = board.note(id).is_some_and(|note| note.inbox);
+        Some(
+            add_rect(
+                header_rect(screen, self.camera.zoom),
+                self.camera.zoom,
+                inbox,
+            )
+            .center(),
+        )
+    }
+
     /// Centre of a note's done checkbox (test seam for the app tests).
     #[cfg(test)]
     pub(crate) fn checkbox_center_for(
@@ -618,6 +638,21 @@ impl BoardView {
             surrender_focus(ui.ctx());
         }
 
+        if let Some(id) = self.add_slot_at(geometry, context, pointer, canvas_rect) {
+            output.commands.push(Command::AddNote {
+                text: String::new(),
+                parent: Some(id),
+                container: None,
+                at_root: false,
+                due: None,
+                remind: None,
+                important: false,
+                source: "human".to_owned(),
+            });
+            output.edit_new_note = true;
+            return;
+        }
+
         if let Some(id) = self.checkbox_at(geometry, context, pointer, canvas_rect) {
             output.commands.extend(toggle_done_commands(
                 context.board,
@@ -742,6 +777,30 @@ impl BoardView {
             .expand(2.0)
             .contains(pointer)
             .then_some(id)
+    }
+
+    /// The container whose "+" slot is under the pointer.
+    fn add_slot_at(
+        &self,
+        geometry: &Geometry,
+        context: &BoardContext<'_>,
+        pointer: Pos2,
+        canvas_rect: Rect,
+    ) -> Option<NoteId> {
+        let id = self.hit_note(geometry, context, pointer, canvas_rect)?;
+        if !geometry.is_container(&id) {
+            return None;
+        }
+        let inbox = context.board.note(&id).is_some_and(|note| note.inbox);
+        let screen = geometry.screen_rect(&id, &self.camera, canvas_rect)?;
+        add_rect(
+            header_rect(screen, self.camera.zoom),
+            self.camera.zoom,
+            inbox,
+        )
+        .expand(2.0)
+        .contains(pointer)
+        .then_some(id)
     }
 
     /// The note whose link handle is under the pointer. Handles show on the
@@ -1360,6 +1419,21 @@ impl BoardView {
 
             let editing = self.editing.as_deref() == Some(note.id.as_str());
             let (body, max_text) = if container {
+                let add = add_rect(header, self.camera.zoom, note.inbox);
+                let add_hovered = ui
+                    .input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pointer| add.expand(2.0).contains(pointer));
+                let add_alpha = if add_hovered { 0.9 } else { 0.4 };
+                painter.text(
+                    add.center(),
+                    Align2::CENTER_CENTER,
+                    "+",
+                    FontId::proportional((label_font * 1.35).max(4.0)),
+                    dim(palette.ink, opacity * add_alpha),
+                );
+                if add_hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
                 let progress_width = match child_progress(context.board, &note.id) {
                     Some((closed, total)) => {
                         let galley = painter.layout_no_wrap(
@@ -1370,7 +1444,7 @@ impl BoardView {
                         let width = galley.size().x;
                         painter.galley(
                             pos2(
-                                bang.left() - padding * 0.5 - width,
+                                add.left() - padding * 0.5 - width,
                                 header.center().y - galley.size().y * 0.5,
                             ),
                             galley,
@@ -1381,7 +1455,7 @@ impl BoardView {
                     None => 0.0,
                 };
                 let inset = 2.0 * self.camera.zoom;
-                let right = (bang.left() - padding * 0.5 - progress_width).max(title_left);
+                let right = (add.left() - padding * 0.5 - progress_width).max(title_left);
                 let band = Rect::from_min_max(
                     pos2(title_left, header.top() + inset),
                     pos2(right, (header.bottom() - inset).max(header.top() + inset)),
@@ -2390,6 +2464,17 @@ fn important_rect(header: Rect, zoom: f32) -> Rect {
         ),
         vec2(side, side),
     )
+}
+
+/// The "+" (new note inside) slot of a container header: left of the "!",
+/// or in its place on the Inbox, which has no "!".
+fn add_rect(header: Rect, zoom: f32, inbox: bool) -> Rect {
+    let bang = important_rect(header, zoom);
+    if inbox {
+        return bang;
+    }
+    let padding = (theme::NOTE_PADDING * zoom).max(2.0);
+    bang.translate(vec2(-(bang.width() + padding * 0.5), 0.0))
 }
 
 /// The done checkbox at the left of a header.
