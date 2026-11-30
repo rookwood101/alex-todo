@@ -131,6 +131,7 @@ pub struct RustboardApp {
     notify_error: Option<String>,
     status: Option<StatusMessage>,
     settings_open: bool,
+    history_open: bool,
     settings_hotkey: String,
     settings_tz: String,
     settings_profile: Profile,
@@ -187,6 +188,7 @@ impl RustboardApp {
             notify_error: None,
             status: None,
             settings_open: false,
+            history_open: false,
             quitting: false,
             pending_new_note: false,
             full,
@@ -666,6 +668,7 @@ impl RustboardApp {
         }
 
         self.show_settings(&ctx);
+        self.show_history(&ctx);
         self.show_status(&ctx);
 
         if ctx.input(|input| input.key_pressed(Key::Escape))
@@ -835,6 +838,8 @@ impl RustboardApp {
             {
                 self.redo();
             }
+            ui.toggle_value(&mut self.history_open, "History")
+                .on_hover_text("Recent changes; undo back to any of them");
             if ui.button("Fit view").clicked() {
                 self.view.fit_next_frame();
             }
@@ -911,6 +916,91 @@ impl RustboardApp {
         }
     }
 
+    /// The History window: recent undoable changes, newest first. "Undo to
+    /// here" reverses that change and every newer one as one undo step.
+    fn show_history(&mut self, ctx: &egui::Context) {
+        if !self.history_open {
+            return;
+        }
+        let entries = match self.store.as_ref() {
+            Some(store) => history::undoable_batches(store.connection(), HISTORY_ROWS),
+            None => Ok(Vec::new()),
+        };
+        let tz = self.board_tz.clone();
+        let mut open = self.history_open;
+        let mut undo_to: Option<usize> = None;
+        egui::Window::new("History")
+            .collapsible(false)
+            .default_width(380.0)
+            .open(&mut open)
+            .show(ctx, |ui| match &entries {
+                Err(error) => {
+                    ui.colored_label(theme::SAVE_WARN, format!("Cannot read history: {error}"));
+                }
+                Ok(entries) if entries.is_empty() => {
+                    ui.label(RichText::new("Nothing to undo").color(theme::TEXT_MUTED));
+                }
+                Ok(entries) => {
+                    ui.label(
+                        RichText::new("Undo to here reverses that change and all newer ones.")
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("history_grid")
+                                .num_columns(3)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for (index, entry) in entries.iter().enumerate() {
+                                        ui.label(
+                                            RichText::new(history_time(
+                                                entry.created_at_utc_ms,
+                                                &tz,
+                                            ))
+                                            .size(11.0)
+                                            .monospace()
+                                            .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.label(history_description(entry));
+                                        if ui.small_button("Undo to here").clicked() {
+                                            undo_to = Some(index);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+            });
+        self.history_open = open;
+        if let (Some(index), Ok(entries)) = (undo_to, entries) {
+            let ids: Vec<String> = entries[..=index].iter().map(|e| e.id.clone()).collect();
+            self.undo_to(&ids);
+        }
+    }
+
+    /// Undo a newest-first prefix of [history::undoable_batches] as one step.
+    pub(crate) fn undo_to(&mut self, ids: &[String]) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        match history::undo_batches(store, ids) {
+            Ok(outcome) => {
+                self.reload_now();
+                self.set_status(
+                    format!(
+                        "Undid {} step(s) ({} change(s)); Redo brings them back",
+                        ids.len(),
+                        outcome.events
+                    ),
+                    false,
+                );
+            }
+            Err(error) => self.set_status(format!("Undo failed: {error}"), true),
+        }
+    }
+
     fn show_settings(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -984,9 +1074,6 @@ impl RustboardApp {
                                 self.set_status(format!("Notification failed: {error}"), true)
                             }
                         }
-                    }
-                    if ui.button("Undo history").clicked() {
-                        self.undo();
                     }
                 });
             });
@@ -1145,6 +1232,63 @@ impl eframe::App for RustboardApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::CANVAS_BG.to_normalized_gamma_f32()
     }
+}
+
+/// Rows shown in the History window.
+const HISTORY_ROWS: usize = 100;
+
+/// "Mon 14:02" for a batch time in the board zone (UTC if the zone is bad).
+fn history_time(utc_ms: i64, tz: &str) -> String {
+    let Ok(timestamp) = jiff::Timestamp::from_millisecond(utc_ms) else {
+        return String::new();
+    };
+    let zone = jiff::tz::TimeZone::get(tz).unwrap_or(jiff::tz::TimeZone::UTC);
+    zone.to_datetime(timestamp)
+        .strftime("%a %d %b %H:%M")
+        .to_string()
+}
+
+/// "Edit text: buy milk" for one History row.
+fn history_description(entry: &history::UndoableBatch) -> String {
+    let verbs: Vec<&str> = entry
+        .commands
+        .iter()
+        .map(|command| match command.as_str() {
+            "add_note" => "Add",
+            "set_text" => "Edit",
+            "set_parent" => "Move",
+            "wrap" => "Group",
+            "restore" => "Restore",
+            "unsnooze" => "Unsnooze",
+            "pin" => "Pin",
+            "unpin" => "Unpin",
+            "complete" => "Done",
+            "reopen" => "Reopen",
+            "delete" => "Delete",
+            "set_due" => "Due date",
+            "set_remind" => "Reminder",
+            "snooze" => "Snooze",
+            "set_important" => "Important",
+            "link" => "Link",
+            "unlink" => "Unlink",
+            other => other,
+        })
+        .collect();
+    let mut description = verbs.join(", ");
+    if entry.actor == Actor::Agent {
+        description = format!("Agent: {description}");
+    }
+    if let Some(text) = &entry.note_text {
+        let first = text.lines().next().unwrap_or("").trim();
+        let short: String = first.chars().take(48).collect();
+        let ellipsis = if first.chars().count() > 48 {
+            "…"
+        } else {
+            ""
+        };
+        description = format!("{description}: {short}{ellipsis}");
+    }
+    description
 }
 
 fn show_window(ctx: &egui::Context) {

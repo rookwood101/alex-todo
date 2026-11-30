@@ -1447,6 +1447,89 @@ pub fn batches_between(
     Ok(summaries)
 }
 
+/// One batch that user undo may still reverse, for the History window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoableBatch {
+    pub id: BatchId,
+    pub actor: Actor,
+    pub label: Option<String>,
+    pub created_at_utc_ms: i64,
+    /// Distinct command names of the batch's events, in event order.
+    pub commands: Vec<String>,
+    /// The text of the first note the batch touched (after, else before).
+    pub note_text: Option<String>,
+}
+
+/// The newest `limit` batches that undo may reverse, newest first.
+///
+/// These are the batches [undo_last] would walk through, in that order: user
+/// or agent apply batches with events that are not currently undone. Undoing
+/// the first `n` of them with [undo_batches] returns the board to the state
+/// before the n-th change.
+pub fn undoable_batches(
+    conn: &Connection,
+    limit: usize,
+) -> Result<Vec<UndoableBatch>, HistoryError> {
+    let sql = NEWEST_UNDOABLE_SQL.replace("LIMIT 1", "LIMIT ?1");
+    let ids: Vec<BatchId> = {
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([limit as i64], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut batches = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (actor, label, created_at_utc_ms) = conn.query_row(
+            "SELECT actor, label, created_at_utc_ms FROM batches WHERE id = ?1",
+            [&id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        let actor = actor_from(&actor).ok_or_else(|| HistoryError::Malformed {
+            what: "batch",
+            id: id.clone(),
+            detail: format!("unknown actor {actor:?}"),
+        })?;
+        let mut commands: Vec<String> = Vec::new();
+        let mut note_text = None;
+        let mut statement = conn.prepare(
+            "SELECT command, entity,
+                    COALESCE(json_extract(after_json, '$.text'),
+                             json_extract(before_json, '$.text'))
+               FROM events WHERE batch_id = ?1 ORDER BY seq",
+        )?;
+        let rows = statement.query_map([&id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (command, entity, text) = row?;
+            if !commands.contains(&command) {
+                commands.push(command);
+            }
+            if note_text.is_none() && entity == "note" {
+                note_text = text.filter(|text| !text.trim().is_empty());
+            }
+        }
+        batches.push(UndoableBatch {
+            id,
+            actor,
+            label,
+            created_at_utc_ms,
+            commands,
+            note_text,
+        });
+    }
+    Ok(batches)
+}
+
 fn optional_json(text: Option<String>) -> Result<Option<Value>, HistoryError> {
     match text {
         Some(text) => Ok(Some(serde_json::from_str(&text)?)),
@@ -1847,6 +1930,36 @@ mod tests {
             .rfind(|batch| batch.kind == BatchKind::Undo)
             .expect("an undo batch")
             .id
+    }
+
+    #[test]
+    fn undoable_batches_lists_newest_first_and_undoing_a_prefix_restores_that_point() {
+        let mut store = store("undoable-batches");
+        let (_, id) = add(&mut store, "one");
+        apply(&mut store, &[set_text(&id, "two")]);
+        apply(&mut store, &[set_text(&id, "three")]);
+        apply(&mut store, &[set_important(&id)]);
+
+        let list = undoable_batches(store.connection(), 10).expect("list");
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[0].commands, vec!["set_important".to_owned()]);
+        assert_eq!(list[1].note_text.as_deref(), Some("three"));
+        assert_eq!(list[3].commands, vec!["add_note".to_owned()]);
+
+        // "Undo to here" on the third row undoes rows 0..=2 in one step.
+        let ids: Vec<BatchId> = list[..3].iter().map(|b| b.id.clone()).collect();
+        undo_batches(&mut store, &ids).expect("undo to point");
+        let restored = note(&store, &id).expect("note exists");
+        assert_eq!(restored.text, "one");
+        assert!(!restored.important);
+        let after = undoable_batches(store.connection(), 10).expect("list");
+        assert_eq!(after.len(), 1);
+
+        // One redo brings the whole range back.
+        redo_last(&mut store).expect("redo");
+        let redone = note(&store, &id).expect("note exists");
+        assert_eq!(redone.text, "three");
+        assert!(redone.important);
     }
 
     #[test]
