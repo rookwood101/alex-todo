@@ -1275,6 +1275,7 @@ fn history_description(entry: &history::UndoableBatch) -> String {
             "unpin" => "Unpin",
             "complete" => "Done",
             "reopen" => "Reopen",
+            "close" => "Close",
             "delete" => "Delete",
             "set_due" => "Due date",
             "set_remind" => "Reminder",

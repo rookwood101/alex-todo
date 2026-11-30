@@ -113,6 +113,11 @@ pub enum Command {
     Reopen {
         id: NoteId,
     },
+    /// Finish a note without doing it (won't do): done and marked closed.
+    /// Reopen undoes it; Complete turns it into a plain done note.
+    Close {
+        id: NoteId,
+    },
     Delete {
         id: NoteId,
     },
@@ -157,6 +162,7 @@ impl Command {
             Self::Unsnooze { .. } => "unsnooze",
             Self::Complete { .. } => "complete",
             Self::Reopen { .. } => "reopen",
+            Self::Close { .. } => "close",
             Self::Delete { .. } => "delete",
             Self::Restore { .. } => "restore",
             Self::Pin { .. } => "pin",
@@ -258,6 +264,7 @@ pub fn inverse_hint(command: &Command) -> Option<&'static str> {
         Command::Delete { .. } => "restore",
         Command::Complete { .. } => "reopen",
         Command::Reopen { .. } => "complete",
+        Command::Close { .. } => "reopen",
         Command::Snooze { .. } | Command::Unsnooze { .. } => "set_snooze",
         Command::Link { .. } => "unlink",
         _ => return None,
@@ -870,7 +877,7 @@ fn apply_one(
             let before = ensure_active_note(tx, id)?;
             ensure_not_inbox(&before, "completed")?;
             tx.execute(
-                "UPDATE notes SET status = 'done', completed_at_utc_ms = ?1
+                "UPDATE notes SET status = 'done', completed_at_utc_ms = ?1, closed = 0
                   WHERE id = ?2 AND deleted_at_utc_ms IS NULL",
                 params![ctx.now, id],
             )?;
@@ -882,9 +889,25 @@ fn apply_one(
             let before = ensure_active_note(tx, id)?;
             tx.execute(
                 "UPDATE notes
-                    SET status = 'open', completed_at_utc_ms = NULL, reminded_at_utc_ms = NULL
+                    SET status = 'open', completed_at_utc_ms = NULL, reminded_at_utc_ms = NULL,
+                        closed = 0
                   WHERE id = ?1 AND deleted_at_utc_ms IS NULL",
                 [id],
+            )?;
+            let after = reload_note(tx, id)?;
+            emit_note(ctx, tx, command, &before, &after)?;
+            Ok(effect_for(command, "note", id, 1))
+        }
+        Command::Close { id } => {
+            let before = ensure_active_note(tx, id)?;
+            ensure_not_inbox(&before, "closed")?;
+            // A note that is already done keeps its completion time.
+            tx.execute(
+                "UPDATE notes
+                    SET status = 'done', closed = 1,
+                        completed_at_utc_ms = COALESCE(completed_at_utc_ms, ?1)
+                  WHERE id = ?2 AND deleted_at_utc_ms IS NULL",
+                params![ctx.now, id],
             )?;
             let after = reload_note(tx, id)?;
             emit_note(ctx, tx, command, &before, &after)?;
@@ -1608,6 +1631,42 @@ mod tests {
         assert_eq!(batches, 0);
         assert_eq!(events, 0);
         assert!(board(&store).notes.is_empty());
+    }
+
+    #[test]
+    fn close_finishes_without_doing_and_reopen_or_complete_clear_it() {
+        let mut store = store("cmd-close");
+        let id = add(&mut store, "maybe");
+        store
+            .apply(&[Command::Close { id: id.clone() }], Actor::Human, None)
+            .expect("close");
+        let closed = note(&store, &id);
+        assert_eq!(closed.status, Status::Done);
+        assert!(closed.closed);
+        assert!(closed.completed_at_utc_ms.is_some());
+
+        store
+            .apply(&[Command::Complete { id: id.clone() }], Actor::Human, None)
+            .expect("complete");
+        assert!(!note(&store, &id).closed, "complete makes it plain done");
+
+        store
+            .apply(&[Command::Close { id: id.clone() }], Actor::Human, None)
+            .expect("close again");
+        store
+            .apply(&[Command::Reopen { id: id.clone() }], Actor::Human, None)
+            .expect("reopen");
+        let open = note(&store, &id);
+        assert_eq!(open.status, Status::Open);
+        assert!(!open.closed);
+
+        store
+            .apply(&[Command::Close { id: id.clone() }], Actor::Human, None)
+            .expect("close for undo");
+        crate::history::undo_last(&mut store).expect("undo");
+        let undone = note(&store, &id);
+        assert_eq!(undone.status, Status::Open);
+        assert!(!undone.closed, "undo restores the closed flag too");
     }
 
     #[test]

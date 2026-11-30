@@ -267,7 +267,7 @@ impl JsonSchema for Command {
             &["id", "until"],
         ));
         for name in [
-            "unsnooze", "complete", "reopen", "delete", "restore", "unpin",
+            "unsnooze", "complete", "reopen", "close", "delete", "restore", "unpin",
         ] {
             one_of.push(command_variant(name, &[("id", note_id())], &["id"]));
         }

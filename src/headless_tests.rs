@@ -898,3 +898,22 @@ fn a_calendar_day_click_sets_the_due_date_at_the_chosen_time() {
     let due = note.due.expect("due set from the calendar");
     assert_eq!(due.local, format!("{day}T09:00:00"));
 }
+
+#[test]
+fn ctrl_shift_enter_closes_the_selection_without_doing_it() {
+    let mut headless = Headless::new("app-close-not-done");
+    add_note(&mut headless.app, "won't do");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    headless.app.view.select_only(id.clone());
+    headless.key_with(
+        Key::Enter,
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+    );
+    let note = headless.app.board.note(&id).expect("note");
+    assert_eq!(note.status, Status::Done);
+    assert!(note.closed);
+}
