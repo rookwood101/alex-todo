@@ -705,3 +705,49 @@ fn the_chat_panel_shows_only_in_agent_mode() {
         "a running turn keeps it visible"
     );
 }
+
+#[test]
+fn the_edited_note_can_be_dragged_by_its_margin_and_stays_in_edit_mode() {
+    let mut headless = Headless::new("app-drag-while-editing");
+    add_note(&mut headless.app, "moving");
+    add_note(&mut headless.app, "target");
+    headless.run_frame(Vec::new());
+    let find = |headless: &Headless, text: &str| {
+        headless
+            .app
+            .board
+            .notes
+            .iter()
+            .find(|note| note.text == text)
+            .expect("note")
+            .id
+            .clone()
+    };
+    let moving = find(&headless, "moving");
+    let target = find(&headless, "target");
+    headless
+        .app
+        .view
+        .edit_note(&headless.app.board, moving.clone());
+    headless.run_frame(Vec::new());
+    headless.run_frame(Vec::new());
+    headless.type_text(" note");
+
+    // The top margin of the card is outside the text editor.
+    let rect = headless.note_rect(&moving);
+    let margin = pos2(rect.center().x, rect.min.y + 4.0);
+    let onto = headless.note_rect(&target).center();
+    headless.drag(margin, onto);
+    headless.run_frame(Vec::new());
+
+    let note = headless.app.board.note(&moving).expect("note");
+    assert_eq!(note.parent.as_deref(), Some(target.as_str()));
+    assert_eq!(headless.app.view.editing_note(), Some(&moving));
+
+    headless.type_text("!");
+    headless.key(Key::Escape);
+    assert_eq!(
+        headless.app.board.note(&moving).expect("note").text,
+        "moving note!"
+    );
+}

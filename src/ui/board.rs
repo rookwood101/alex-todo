@@ -106,6 +106,9 @@ pub struct BoardView {
     editing: Option<NoteId>,
     edit_buffer: String,
     focus_requested: Option<NoteId>,
+    /// Screen rect of the open text editor, from the last paint. A press on
+    /// the edited note outside it drags the note instead of moving the caret.
+    editor_rect: Option<Rect>,
     fit_requested: bool,
     drag: Option<NoteDrag>,
     link: Option<LinkDrag>,
@@ -188,6 +191,7 @@ impl BoardView {
             editing: None,
             edit_buffer: String::new(),
             focus_requested: None,
+            editor_rect: None,
             fit_requested: false,
             drag: None,
             link: None,
@@ -536,6 +540,10 @@ impl BoardView {
                 } else if drag.reselect && primary_released {
                     self.edit_note(context.board, drag.id.clone());
                 }
+                // A drag that started on the edited note keeps the editor open.
+                if let Some(editing) = &self.editing {
+                    self.focus_requested = Some(editing.clone());
+                }
                 self.drag = None;
                 self.drop_plan = None;
             }
@@ -586,14 +594,16 @@ impl BoardView {
         if !pressed && !double {
             return;
         }
-        // A press inside the open editor belongs to the text field.
-        if let Some(editing) = &self.editing
-            && self
-                .hit_note(geometry, context, pointer, canvas_rect)
-                .as_ref()
-                == Some(editing)
-        {
-            return;
+        // A press inside the open editor belongs to the text field; a press on
+        // the rest of the edited note (its margin, checkbox or "!") keeps the
+        // editor open and may drag the note.
+        let on_editing = self.editing.is_some()
+            && self.hit_note(geometry, context, pointer, canvas_rect) == self.editing;
+        if on_editing {
+            if self.editor_rect.is_none_or(|rect| rect.contains(pointer)) {
+                return;
+            }
+            self.focus_requested = self.editing.clone();
         }
         if double {
             if let Some(id) = self.hit_note(geometry, context, pointer, canvas_rect) {
@@ -603,8 +613,10 @@ impl BoardView {
             return;
         }
 
-        self.finish_edit(context.board, true, output);
-        surrender_focus(ui.ctx());
+        if !on_editing {
+            self.finish_edit(context.board, true, output);
+            surrender_focus(ui.ctx());
+        }
 
         if let Some(id) = self.checkbox_at(geometry, context, pointer, canvas_rect) {
             output.commands.extend(toggle_done_commands(
@@ -1261,6 +1273,7 @@ impl BoardView {
         output: &mut BoardOutput,
     ) {
         let handle_owner = self.handle_owner(ui, geometry, context, canvas_rect);
+        self.editor_rect = None;
         for note in paint_order(context.board, geometry) {
             let Some(screen) = geometry.screen_rect(&note.id, &self.camera, canvas_rect) else {
                 continue;
@@ -1396,6 +1409,13 @@ impl BoardView {
 
             if editing {
                 let editor_rect = body;
+                self.editor_rect = Some(editor_rect);
+                let over_margin = ui
+                    .input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pointer| screen.contains(pointer) && !body.contains(pointer));
+                if over_margin && self.drag.is_none() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
                 if editor_rect.width() > 8.0 && editor_rect.height() > 8.0 {
                     let editor_id = ui.scope_id().with(("board_editor", note.id.clone()));
                     let font_size = fit_font_size(

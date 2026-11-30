@@ -89,7 +89,7 @@ all three binaries:
 | Click a note's checkbox / Ctrl+Enter | Toggle done (Ctrl+Enter acts on the selection) |
 | Hide done (toolbar) | Hide done notes that have no open children |
 | Delete or Backspace | Delete the selection (containers take their children); Undo is offered |
-| Drag a note (or the selection) | Drop on a note's left/right edge to reorder next to it, on its middle to nest inside it, on empty canvas to pin it there |
+| Drag a note (or the selection); while editing, drag by the card's edge | Drop on a note's left/right edge to reorder next to it, on its middle to nest inside it, on empty canvas to pin it there |
 | Ctrl+G / Ctrl+Shift+G | Group the selection into a new container / ungroup a container |
 | Click the "!" slot / Ctrl+I | Toggle important (shown as a red "!") |
 | Ctrl+D / right-click → Due date… | Set or clear the due date of the selection (type a phrase or pick Today/Tomorrow/Next week/Weekend); the reminder follows the due date unless set separately |
