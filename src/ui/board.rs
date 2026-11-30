@@ -1714,9 +1714,16 @@ impl BoardView {
                         self.camera.zoom,
                     );
                     let mut layouter = body_layouter(font_size, palette.ink);
-                    let editor = body_editor(&mut self.edit_buffer, editor_rect, &mut layouter)
-                        .id(editor_id);
+                    let editor =
+                        body_editor(&mut self.edit_buffer, editor_rect, font_size, &mut layouter)
+                            .id(editor_id);
+                    // egui's default caret is light blue, invisible on a
+                    // sticky: draw it in the note's ink instead.
+                    let default_caret = ui.visuals().text_cursor.stroke;
+                    ui.visuals_mut().text_cursor.stroke =
+                        Stroke::new((font_size * 0.08).clamp(1.5, 3.0), palette.ink);
                     let response = ui.put(editor_rect, editor);
+                    ui.visuals_mut().text_cursor.stroke = default_caret;
                     if self.focus_requested.as_deref() == Some(note.id.as_str()) {
                         response.request_focus();
                         self.focus_requested = None;
@@ -2899,6 +2906,8 @@ const CONTAINER_TEXT_MAX: f32 = 20.0;
 /// Smallest note text size, in world units. Small enough that any realistic
 /// text fits its note; zoom in to read it.
 const BODY_TEXT_MIN: f32 = 0.05;
+/// Text smaller than this on screen (points) is not drawn: zoom in to read it.
+const MIN_PAINTED_TEXT: f32 = 2.0;
 
 /// The area a sticky's body text fills: below the corner controls and above
 /// the due chip or snooze mark.
@@ -3103,12 +3112,15 @@ fn body_layouter(
 fn body_editor<'t>(
     buffer: &'t mut String,
     rect: Rect,
+    font_size: f32,
     layouter: &'t mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>,
 ) -> egui::TextEdit<'t> {
     egui::TextEdit::multiline(buffer)
         .frame(egui::Frame::NONE)
         .margin(egui::Margin::ZERO)
         .background_color(Color32::TRANSPARENT)
+        // The layouter decides the text layout; the font sets the caret height.
+        .font(FontId::proportional(font_size))
         .desired_width(rect.width())
         // The default is four rows, which makes the editor taller than the
         // body rect and pushes centred text down.
@@ -3119,17 +3131,20 @@ fn body_editor<'t>(
 }
 
 /// The largest font size (in screen points) at which `text` fits `rect`
-/// when wrapped, searched in world units so the result scales with zoom.
+/// when wrapped. The search lays the text out at zoom 1 (world units), so its
+/// layouts stay in egui's cache while the user zooms; only the final layout
+/// at the screen size changes with zoom.
 fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
+    let zoom = zoom.max(1e-3);
     // Never 0: egui cannot lay out a zero-size font.
     let screen = |world: f32| (world * zoom).max(0.01);
     if text.trim().is_empty() {
         return screen(max);
     }
-    let fits = |world: f32| {
-        let galley =
-            painter.layout_job(body_job(text, screen(world), Color32::WHITE, rect.width()));
-        galley.size().x <= rect.width() + 0.5 && galley.size().y <= rect.height() + 0.5
+    let world = rect.size() / zoom;
+    let fits = |size: f32| {
+        let galley = painter.layout_job(body_job(text, size, Color32::WHITE, world.x));
+        galley.size().x <= world.x + 0.5 && galley.size().y <= world.y + 0.5
     };
     if fits(max) {
         return screen(max);
@@ -3163,6 +3178,10 @@ fn paint_body_text(
         return None;
     }
     let size = fit_font_size(painter, text, rect, max, zoom);
+    if size < MIN_PAINTED_TEXT {
+        // Too small to read; laying it out every frame only costs time.
+        return None;
+    }
     let galley = painter.layout_job(body_job(text, size, color, rect.width()));
     let origin = rect.center() - galley.rect.center().to_vec2();
     let painter = painter.with_clip_rect(rect.intersect(clip));
@@ -3368,7 +3387,7 @@ mod tests {
                     let painted = galley.rows[0].rect().translate(origin.to_vec2());
                     let mut layouter = body_layouter(size, Color32::WHITE);
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    let edit = body_editor(&mut buffer, rect, &mut layouter).show(&mut child);
+                    let edit = body_editor(&mut buffer, rect, size, &mut layouter).show(&mut child);
                     let offset = edit.galley_pos.to_vec2() - vec2(edit.galley.rect.left(), 0.0);
                     let edited = edit.galley.rows[0].rect().translate(offset);
                     rows = Some((painted, edited, edit.response.rect));

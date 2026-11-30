@@ -67,6 +67,21 @@ impl Headless {
         output.textures_delta.clear();
     }
 
+    /// Run one frame and return the shapes it painted.
+    fn frame_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        self.time += FRAME_SECONDS;
+        let raw = RawInput {
+            screen_rect: Some(self.screen),
+            time: Some(self.time),
+            focused: true,
+            ..Default::default()
+        };
+        let Self { ctx, app, .. } = self;
+        let mut output = ctx.run_ui(raw, |ui| app.show_ui(ui));
+        output.textures_delta.clear();
+        output.shapes
+    }
+
     fn key(&mut self, key: Key) {
         self.key_with(key, Modifiers::NONE);
     }
@@ -1061,4 +1076,53 @@ fn pasted_images_attach_to_the_selected_note_and_all_show() {
             "every image is shown"
         );
     }
+}
+
+#[test]
+fn the_note_editor_caret_is_drawn_in_the_note_ink() {
+    let mut headless = Headless::new("app-caret");
+    add_note(&mut headless.app, "caret");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    headless.app.view.edit_note(&headless.app.board, id.clone());
+    headless.run_frame(Vec::new());
+    headless.type_text("!");
+    let note = headless.app.board.note(&id).expect("note");
+    let ink = theme::note_palette(note.color.clamp(0, 255) as u8).ink;
+    let shapes = headless.frame_shapes();
+    let caret = shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::LineSegment { points, stroke }
+            if stroke.color == ink && (points[1].y - points[0].y) > 20.0)
+    });
+    assert!(caret, "a tall caret line in the ink colour is painted");
+}
+
+#[test]
+#[ignore = "timing probe, run by hand"]
+fn zooming_a_board_with_a_very_long_note_stays_fast() {
+    let mut headless = Headless::new("app-zoom-speed");
+    add_note(
+        &mut headless.app,
+        &"lots of words in a very long note ".repeat(300),
+    );
+    for i in 0..10 {
+        add_note(&mut headless.app, &format!("note {i} with a few words"));
+    }
+    headless.run_frame(Vec::new());
+    let center = headless.app.canvas_rect.center();
+    let start = std::time::Instant::now();
+    for step in 0..60 {
+        let delta = if step % 20 < 10 { 30.0 } else { -30.0 };
+        headless.run_frame(vec![
+            Event::PointerMoved(center),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, delta),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]);
+    }
+    eprintln!("60 zoom frames: {:?}", start.elapsed());
 }
