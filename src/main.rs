@@ -25,7 +25,11 @@ fn main() -> eframe::Result {
             .with_title("Rustboard")
             .with_app_id("rustboard")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_min_inner_size([720.0, 480.0])
+            .with_icon(std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/rustboard.png"))
+                    .expect("the embedded icon is a valid PNG"),
+            )),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: eframe::WgpuConfiguration {
             surface: eframe::SurfaceConfig {
