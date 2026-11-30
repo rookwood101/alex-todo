@@ -803,3 +803,29 @@ fn ctrl_n_adds_inside_the_selected_note_or_else_in_the_inbox() {
         Some(inbox.id.as_str())
     );
 }
+
+#[test]
+fn typing_with_a_note_selected_opens_the_editor_and_appends() {
+    let mut headless = Headless::new("app-type-to-edit");
+    add_note(&mut headless.app, "milk");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    headless.click(headless.note_rect(&id).center());
+    assert!(!headless.app.view.is_editing());
+
+    headless.type_text(" ");
+    assert!(
+        !headless.app.view.is_editing(),
+        "Space alone pans, it does not edit"
+    );
+
+    headless.type_text("&");
+    assert_eq!(headless.app.view.editing_note(), Some(&id));
+    headless.run_frame(Vec::new());
+    headless.type_text(" eggs");
+    headless.key(Key::Escape);
+    assert_eq!(
+        headless.app.board.note(&id).expect("note").text,
+        "milk& eggs"
+    );
+}
