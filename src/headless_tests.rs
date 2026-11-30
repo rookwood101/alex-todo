@@ -4,7 +4,7 @@
 //! SQLite board in target/test-tmp. No window, no network and no live model.
 
 use eframe::egui::{
-    Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
+    self, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
 };
 
 use crate::app::RustboardApp;
@@ -1033,4 +1033,32 @@ fn clicking_a_link_in_a_note_opens_it_and_plain_text_still_selects() {
     headless.click(on_word);
     assert_eq!(headless.app.last_opened, None);
     assert_eq!(headless.app.view.selected, vec![id]);
+}
+
+#[test]
+fn pasted_images_attach_to_the_selected_note_and_all_show() {
+    let mut headless = Headless::new("app-paste-image");
+    add_note(&mut headless.app, "screenshots");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    headless.app.view.select_only(id.clone());
+    for colour in [egui::Color32::RED, egui::Color32::BLUE] {
+        let image = egui::ColorImage::new([30, 20], vec![colour; 600]);
+        headless.run_frame(vec![Event::PasteImage(std::sync::Arc::new(image))]);
+    }
+    headless.run_frame(Vec::new());
+    let note = headless.app.board.note(&id).expect("note").clone();
+    assert_eq!(note.attachments.len(), 2, "two different images, two files");
+    for attachment in &note.attachments {
+        assert!(
+            attachment.name.starts_with("Pasted image "),
+            "{}",
+            attachment.name
+        );
+        assert!(attachment.file.ends_with(".png"));
+        assert!(
+            headless.app.view.has_thumbnail(&attachment.file),
+            "every image is shown"
+        );
+    }
 }
