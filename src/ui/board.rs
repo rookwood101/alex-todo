@@ -1711,14 +1711,15 @@ impl BoardView {
                 }
                 if editor_rect.width() > 8.0 && editor_rect.height() > 8.0 {
                     let editor_id = ui.scope_id().with(("board_editor", note.id.clone()));
-                    let font_size = fit_font_size(
+                    let world_size = fit_world_size(
                         painter,
                         &self.edit_buffer,
                         editor_rect,
                         max_text,
                         self.camera.zoom,
                     );
-                    let mut layouter = body_layouter(font_size, palette.ink);
+                    let font_size = (world_size * self.camera.zoom).clamp(0.01, MAX_SCREEN_FONT);
+                    let mut layouter = body_layouter(world_size, self.camera.zoom, palette.ink);
                     let editor =
                         body_editor(&mut self.edit_buffer, editor_rect, font_size, &mut layouter)
                             .id(editor_id);
@@ -3107,14 +3108,62 @@ fn body_job(text: &str, size: f32, color: Color32, wrap_width: f32) -> egui::tex
 }
 
 /// The layouter the inline editor uses: the same job as [paint_body_text], so
-/// text sits in the same place while editing and after.
+/// text sits in the same place while editing and after. `world_size` is the
+/// fitted size at zoom 1.
 fn body_layouter(
-    size: f32,
+    world_size: f32,
+    zoom: f32,
     color: Color32,
 ) -> impl FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> {
     move |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-        ui.fonts_mut(|fonts| fonts.layout_job(body_job(text.as_str(), size, color, wrap_width)))
+        ui.fonts_mut(|fonts| {
+            let job = frozen_body_job(
+                &mut |job| fonts.layout_job(job),
+                text.as_str(),
+                world_size,
+                zoom,
+                color,
+                wrap_width,
+            );
+            fonts.layout_job(job)
+        })
     }
+}
+
+/// The body layout at the current zoom, with its line breaks decided at
+/// zoom 1. Letter widths do not scale exactly with zoom (hinting, pixel rounding),
+/// so wrapping at the screen width moves words between lines as the zoom
+/// changes. Instead the text is wrapped once in world units and each wrap
+/// point's space becomes a newline, so the text only grows and shrinks. The
+/// character count is unchanged, so editor cursors and link offsets still map.
+fn frozen_body_job(
+    layout: &mut dyn FnMut(egui::text::LayoutJob) -> std::sync::Arc<egui::Galley>,
+    text: &str,
+    world_size: f32,
+    zoom: f32,
+    color: Color32,
+    screen_wrap: f32,
+) -> egui::text::LayoutJob {
+    let zoom = zoom.max(1e-3);
+    let world = layout(body_job(text, world_size, color, screen_wrap / zoom));
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut at = 0usize;
+    let last = world.rows.len().saturating_sub(1);
+    for (index, row) in world.rows.iter().enumerate() {
+        at += usize::from(row.char_count_including_newline());
+        if index < last
+            && !row.ends_with_newline
+            && let Some(c) = at.checked_sub(1).and_then(|i| chars.get_mut(i))
+            && c.is_whitespace()
+        {
+            *c = '\n';
+        }
+    }
+    let frozen: String = chars.into_iter().collect();
+    let screen_size = (world_size * zoom).clamp(0.01, MAX_SCREEN_FONT);
+    // Slack so rounding never re-wraps a frozen line; a word too long for
+    // the note (no space to break at) still wraps.
+    body_job(&frozen, screen_size, color, screen_wrap * 1.05)
 }
 
 /// The inline note editor: exactly `rect`, text centred like the painted body.
@@ -3143,13 +3192,18 @@ fn body_editor<'t>(
 /// when wrapped. The search lays the text out at zoom 1 (world units), so its
 /// layouts stay in egui's cache while the user zooms; only the final layout
 /// at the screen size changes with zoom.
+#[cfg(test)]
 fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
-    let zoom = zoom.max(1e-3);
     // Never 0 (egui cannot lay out a zero-size font) and never so large that
     // glyphs cannot be rasterized; deep zoom shows a few big letters anyway.
-    let screen = |world: f32| (world * zoom).clamp(0.01, MAX_SCREEN_FONT);
+    (fit_world_size(painter, text, rect, max, zoom) * zoom).clamp(0.01, MAX_SCREEN_FONT)
+}
+
+/// The fitted text size in world units (zoom 1) for a screen rect at `zoom`.
+fn fit_world_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
+    let zoom = zoom.max(1e-3);
     if text.trim().is_empty() {
-        return screen(max);
+        return max;
     }
     let world = rect.size() / zoom;
     let fits = |size: f32| {
@@ -3157,7 +3211,7 @@ fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom
         galley.size().x <= world.x + 0.5 && galley.size().y <= world.y + 0.5
     };
     if fits(max) {
-        return screen(max);
+        return max;
     }
     // Bisect in log space: the range spans several orders of magnitude.
     let (mut low, mut high) = (BODY_TEXT_MIN.ln(), max.ln());
@@ -3169,7 +3223,7 @@ fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom
             high = mid;
         }
     }
-    screen(low.exp())
+    low.exp()
 }
 
 /// Paint a note's whole text, centred and sized to fill `rect`.
@@ -3187,14 +3241,23 @@ fn paint_body_text(
     if text.trim().is_empty() || rect.width() < 2.0 || rect.height() < 2.0 {
         return None;
     }
-    let size = fit_font_size(painter, text, rect, max, zoom);
+    let world_size = fit_world_size(painter, text, rect, max, zoom);
+    let size = world_size * zoom;
     if size < MIN_PAINTED_TEXT {
         // Too small to read, and laying it out every frame only costs time:
         // draw faint bars where the text is, so the note does not look empty.
         paint_text_placeholder(&painter.with_clip_rect(rect.intersect(clip)), rect, color);
         return None;
     }
-    let galley = painter.layout_job(body_job(text, size, color, rect.width()));
+    let job = frozen_body_job(
+        &mut |job| painter.layout_job(job),
+        text,
+        world_size,
+        zoom,
+        color,
+        rect.width(),
+    );
+    let galley = painter.layout_job(job);
     let origin = rect.center() - galley.rect.center().to_vec2();
     let painter = painter.with_clip_rect(rect.intersect(clip));
     if done {
@@ -3364,6 +3427,42 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks_do_not_change_while_zooming_from_100_to_111_percent() {
+        with_painter(|painter| {
+            let text = "Call the bank about the mortgage renewal and ask about fixed \
+                        rates, fees and whether overpayments are allowed this year";
+            let world = Rect::from_min_size(Pos2::ZERO, vec2(232.0, 110.0));
+            let world_size = fit_world_size(painter, text, world, BODY_TEXT_MAX, 1.0);
+            let rows_at = |zoom: f32| -> Vec<usize> {
+                let job = frozen_body_job(
+                    &mut |job| painter.layout_job(job),
+                    text,
+                    world_size,
+                    zoom,
+                    Color32::WHITE,
+                    world.width() * zoom,
+                );
+                painter
+                    .layout_job(job)
+                    .rows
+                    .iter()
+                    .map(|row| usize::from(row.char_count_including_newline()))
+                    .collect()
+            };
+            let at_100 = rows_at(1.0);
+            assert!(at_100.len() > 1, "the text wraps: {at_100:?}");
+            for step in 0..=44 {
+                let zoom = 1.0 + step as f32 * 0.0025;
+                assert_eq!(rows_at(zoom), at_100, "zoom {zoom}");
+                // The fitted size is the same at every zoom too.
+                let screen = Rect::from_min_size(Pos2::ZERO, world.size() * zoom);
+                let fitted = fit_world_size(painter, text, screen, BODY_TEXT_MAX, zoom);
+                assert!((fitted - world_size).abs() < 1e-3, "zoom {zoom}: {fitted}");
+            }
+        });
+    }
+
+    #[test]
     fn container_text_tops_out_below_sticky_text() {
         with_painter(|painter| {
             let band = Rect::from_min_size(Pos2::ZERO, vec2(180.0, 32.0));
@@ -3412,11 +3511,18 @@ mod tests {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let painter = ui.painter();
                     let size = fit_font_size(painter, &buffer, rect, BODY_TEXT_MAX, 1.0);
-                    let galley =
-                        painter.layout_job(body_job(&buffer, size, Color32::WHITE, rect.width()));
+                    let job = frozen_body_job(
+                        &mut |job| painter.layout_job(job),
+                        &buffer,
+                        size,
+                        1.0,
+                        Color32::WHITE,
+                        rect.width(),
+                    );
+                    let galley = painter.layout_job(job);
                     let origin = rect.center() - galley.rect.center().to_vec2();
                     let painted = galley.rows[0].rect().translate(origin.to_vec2());
-                    let mut layouter = body_layouter(size, Color32::WHITE);
+                    let mut layouter = body_layouter(size, 1.0, Color32::WHITE);
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     let edit = body_editor(&mut buffer, rect, size, &mut layouter).show(&mut child);
                     let offset = edit.galley_pos.to_vec2() - vec2(edit.galley.rect.left(), 0.0);
