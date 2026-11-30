@@ -470,13 +470,7 @@ pub fn show(
                 let lines = line_count.clamp(1, MAX_LINES);
                 let row_height = ui.text_style_height(&TextStyle::Body);
                 let hint = match state.mode {
-                    ComposerMode::Capture => {
-                        if state.text.is_empty() {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_secs(4));
-                        }
-                        placeholder_example(context.now_utc_ms)
-                    }
+                    ComposerMode::Capture => CAPTURE_EXAMPLE,
                     ComposerMode::Agent => "Ask the agent and press Enter…",
                 };
                 let highlight = state.mode == ComposerMode::Capture;
@@ -706,21 +700,9 @@ fn chip_badge(ui: &mut egui::Ui, chip: &ComposerChip) {
     }
 }
 
-/// Example lines the empty input cycles through.
-const EXAMPLES: &[&str] = &[
-    "buy milk #home @tomorrow",
-    "pay rent fri #home !",
-    "call bob @fri 4pm about the invoice",
-    "draft roadmap #work/q4 next week",
-    "stretch in 2h",
-    "send report eod #work !",
-];
-
-/// The placeholder example for this moment (changes every four seconds).
-fn placeholder_example(now_utc_ms: i64) -> &'static str {
-    let index = (now_utc_ms / 4000).rem_euclid(EXAMPLES.len() as i64) as usize;
-    EXAMPLES[index]
-}
+/// The placeholder: one line that uses every capture feature (container,
+/// nesting, important and a due date).
+const CAPTURE_EXAMPLE: &str = "call bob about the invoice #work/q4 ! @fri 4pm";
 
 /// The compact syntax reference shown above the focused input.
 fn syntax_help(ui: &mut egui::Ui) {
@@ -897,6 +879,16 @@ mod tests {
 
     const TZ: &str = "Europe/London";
     const FRAME_SECONDS: f64 = 1.0 / 60.0;
+
+    #[test]
+    fn the_capture_example_uses_every_feature() {
+        let now = london_now("2026-11-30T10:00:00");
+        let parsed = capture::parse_capture(CAPTURE_EXAMPLE, now, TZ, &[]);
+        assert_eq!(parsed.text, "call bob about the invoice");
+        assert_eq!(parsed.group.expect("container").name, "work/q4");
+        assert!(parsed.important);
+        assert_eq!(parsed.due.expect("due").local, "2026-12-04T16:00:00");
+    }
 
     fn london_now(local: &str) -> i64 {
         TimeSpec {
