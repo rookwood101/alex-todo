@@ -101,7 +101,7 @@ all three binaries:
 | Shift+Enter | New line in the composer |
 | Esc | Save and leave the editor, then clear the selection, then hide to the tray |
 | Ctrl+Space | Show and focus the window (configurable in Settings) |
-| Ctrl+N | New note in the Inbox |
+| Ctrl+N | New note inside the selected note (or in the Inbox) |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 
 Capture syntax (press **F1** or **?** in the composer to show or hide the help above the input;
