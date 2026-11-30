@@ -751,3 +751,55 @@ fn the_edited_note_can_be_dragged_by_its_margin_and_stays_in_edit_mode() {
         "moving note!"
     );
 }
+
+#[test]
+fn ctrl_n_adds_inside_the_selected_note_or_else_in_the_inbox() {
+    let mut headless = Headless::new("app-new-note-in-selection");
+    add_note(&mut headless.app, "parent");
+    headless.run_frame(Vec::new());
+    let parent = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .find(|note| note.text == "parent")
+        .expect("note")
+        .id
+        .clone();
+    headless.app.view.select_only(parent.clone());
+    headless.key_with(Key::N, CTRL);
+    let child = headless.app.view.editing_note().cloned().expect("editing");
+    assert_eq!(
+        headless
+            .app
+            .board
+            .note(&child)
+            .expect("note")
+            .parent
+            .as_deref(),
+        Some(parent.as_str())
+    );
+
+    headless.key(Key::Escape);
+    headless.key(Key::Escape);
+    assert!(headless.app.view.selected.is_empty());
+    headless.key_with(Key::N, CTRL);
+    let loose = headless.app.view.editing_note().cloned().expect("editing");
+    let inbox = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .find(|n| n.inbox)
+        .expect("inbox");
+    assert_eq!(
+        headless
+            .app
+            .board
+            .note(&loose)
+            .expect("note")
+            .parent
+            .as_deref(),
+        Some(inbox.id.as_str())
+    );
+}

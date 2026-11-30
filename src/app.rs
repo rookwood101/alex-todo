@@ -354,11 +354,22 @@ impl RustboardApp {
         }
     }
 
+    /// New empty note inside the single selected note, else in the Inbox.
     fn new_note(&mut self) {
+        let parent = self
+            .view
+            .single_selected()
+            .filter(|id| self.board.note(id).is_some())
+            .cloned();
+        self.new_note_in(parent);
+    }
+
+    /// New empty note inside `parent` (the Inbox when None), opened for editing.
+    pub(crate) fn new_note_in(&mut self, parent: Option<String>) {
         let applied = self.apply_commands(
             vec![Command::AddNote {
                 text: String::new(),
-                parent: None,
+                parent,
                 container: None,
                 at_root: false,
                 due: None,
@@ -823,7 +834,7 @@ impl RustboardApp {
                     .corner_radius(8)
                     .min_size(vec2(112.0, 30.0)),
                 )
-                .on_hover_text("Add a note in the Inbox (Ctrl+N)")
+                .on_hover_text("Add a note inside the selected note, or in the Inbox (Ctrl+N)")
                 .clicked()
             {
                 self.new_note();
