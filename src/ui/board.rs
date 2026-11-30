@@ -154,6 +154,8 @@ struct DueEditor {
     /// Screen position of the popover's top-left corner.
     anchor: Pos2,
     focus: bool,
+    /// The month calendar; set up on first show (it needs the board zone).
+    calendar: Option<super::calendar::CalendarState>,
 }
 
 /// A selection box drawn by a left-drag on empty canvas.
@@ -1122,6 +1124,7 @@ impl BoardView {
             text: String::new(),
             anchor,
             focus: true,
+            calendar: None,
         });
     }
 
@@ -1156,6 +1159,25 @@ impl BoardView {
                 .note(id)
                 .is_some_and(|note| note.due.is_some())
         });
+        let first_due = editor
+            .targets
+            .first()
+            .and_then(|id| context.board.note(id))
+            .and_then(|note| note.due.clone());
+        let today = jiff::tz::TimeZone::get(context.tz)
+            .ok()
+            .zip(jiff::Timestamp::from_millisecond(context.now_utc_ms).ok())
+            .map_or_else(
+                || jiff::civil::date(2026, 1, 1),
+                |(zone, now)| zone.to_datetime(now).date(),
+            );
+        let selected_day = first_due
+            .as_ref()
+            .and_then(|due| due.local.parse::<jiff::civil::DateTime>().ok())
+            .map(|civil| civil.date());
+        let calendar = editor
+            .calendar
+            .get_or_insert_with(|| super::calendar::CalendarState::new(today, first_due.as_ref()));
         let mut close = false;
         let area = egui::Area::new(egui::Id::unique("rustboard.due_editor"))
             .order(egui::Order::Foreground)
@@ -1218,6 +1240,12 @@ impl BoardView {
                             chosen = Some(None);
                         }
                     });
+                    ui.separator();
+                    if let Some(due) =
+                        super::calendar::show(ui, calendar, today, selected_day, context.tz)
+                    {
+                        chosen = Some(Some(due));
+                    }
                     ui.label(
                         RichText::new(
                             "Enter sets · Esc closes · the reminder follows the due date",

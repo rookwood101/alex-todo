@@ -882,3 +882,19 @@ fn a_containers_plus_button_adds_a_note_inside_it_and_edits_it() {
         .count();
     assert_eq!(children_after, children_before + 1);
 }
+
+#[test]
+fn a_calendar_day_click_sets_the_due_date_at_the_chosen_time() {
+    let mut headless = Headless::new("app-due-calendar");
+    add_note(&mut headless.app, "task");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    headless.app.view.select_only(id.clone());
+    headless.key_with(Key::D, CTRL);
+    headless.run_frame(Vec::new());
+    let (day, rect) = crate::ui::calendar::drawn_day(15).expect("calendar drawn");
+    headless.click(rect.center());
+    let note = headless.app.board.note(&id).expect("note").clone();
+    let due = note.due.expect("due set from the calendar");
+    assert_eq!(due.local, format!("{day}T09:00:00"));
+}
