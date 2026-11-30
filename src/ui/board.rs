@@ -61,6 +61,8 @@ pub struct BoardContext<'a> {
     pub tz: &'a str,
     /// Omit done notes that have no open descendants.
     pub hide_done: bool,
+    /// Folder holding the stored attachment files.
+    pub attachments_dir: &'a std::path::Path,
 }
 
 /// What the frame produced. The app applies the commands in one batch.
@@ -75,6 +77,10 @@ pub struct BoardOutput {
     pub deleted_notes: usize,
     /// Open the editor on the batch's first new note (a Ctrl+G container).
     pub edit_new_note: bool,
+    /// Show the file dialog and attach the picked files to this note.
+    pub pick_files_for: Option<NoteId>,
+    /// Open this file or URL with the system's default application.
+    pub open: Option<String>,
 }
 
 impl Default for BoardOutput {
@@ -85,6 +91,8 @@ impl Default for BoardOutput {
             editing: false,
             deleted_notes: 0,
             edit_new_note: false,
+            pick_files_for: None,
+            open: None,
         }
     }
 }
@@ -116,6 +124,8 @@ pub struct BoardView {
     /// Pan the camera to this note once it has a rect.
     reveal: Option<NoteId>,
     pan_button: Option<PointerButton>,
+    /// Decoded image attachments by stored file name (None = cannot decode).
+    thumbnails: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +210,7 @@ impl BoardView {
             drop_plan: None,
             reveal: None,
             pan_button: None,
+            thumbnails: HashMap::new(),
         }
     }
 
@@ -302,6 +313,33 @@ impl BoardView {
     #[cfg(test)]
     pub(crate) fn screen_rect_for(&self, board: &Board, id: &str, canvas: Rect) -> Option<Rect> {
         Geometry::build(board, 0, false).screen_rect(id, &self.camera, canvas)
+    }
+
+    /// The smallest visible note under a screen point (drop target for files).
+    pub fn note_at(
+        &self,
+        board: &Board,
+        hide_done: bool,
+        pos: Pos2,
+        canvas: Rect,
+    ) -> Option<NoteId> {
+        let geometry = Geometry::build(board, 0, hide_done);
+        board
+            .notes
+            .iter()
+            .filter_map(|note| {
+                let rect = geometry.screen_rect(&note.id, &self.camera, canvas)?;
+                rect.contains(pos)
+                    .then(|| (rect.width() * rect.height(), note.id.clone()))
+            })
+            .min_by(|left, right| left.0.total_cmp(&right.0))
+            .map(|(_, id)| id)
+    }
+
+    /// True when an attachment decoded into a thumbnail (test seam).
+    #[cfg(test)]
+    pub(crate) fn has_thumbnail(&self, file: &str) -> bool {
+        self.thumbnails.get(file).is_some_and(Option::is_some)
     }
 
     /// Centre of a container's "+" slot (test seam for the app tests).
@@ -779,6 +817,22 @@ impl BoardView {
             .expand(2.0)
             .contains(pointer)
             .then_some(id)
+    }
+
+    /// The decoded thumbnail for an image attachment, loaded on first use.
+    fn thumbnail(
+        &mut self,
+        ctx: &egui::Context,
+        context: &BoardContext<'_>,
+        attachment: &crate::attach::Attachment,
+    ) -> Option<egui::TextureHandle> {
+        self.thumbnails
+            .entry(attachment.file.clone())
+            .or_insert_with(|| {
+                let path = crate::attach::stored_path(context.attachments_dir, attachment);
+                load_thumbnail(ctx, &path, &attachment.file)
+            })
+            .clone()
     }
 
     /// The container whose "+" slot is under the pointer.
@@ -1512,7 +1566,34 @@ impl BoardView {
                 if snoozed {
                     paint_snooze_mark(painter, screen, self.camera.zoom, opacity);
                 }
-                let rect = leaf_body_rect(screen, checkbox, chip, snoozed, self.camera.zoom);
+                let attach_chip =
+                    paint_attachment_chip(painter, screen, note, self.camera.zoom, opacity);
+                let mut rect = leaf_body_rect(screen, checkbox, chip, snoozed, self.camera.zoom);
+                if let Some(attach_chip) = attach_chip
+                    && chip.is_none()
+                {
+                    rect.max.y = rect.max.y.min(attach_chip.top() - 2.0 * self.camera.zoom);
+                    rect.max.y = rect.max.y.max(rect.min.y);
+                }
+                let thumbnail = note
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.is_image())
+                    .and_then(|attachment| self.thumbnail(ui.ctx(), context, attachment));
+                if let Some(texture) = thumbnail {
+                    let has_text = !note.text.trim().is_empty() || editing;
+                    let (image_area, text_area) = split_for_image(rect, has_text);
+                    let size = texture.size_vec2();
+                    let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
+                    let image_rect = Rect::from_center_size(image_area.center(), size * scale);
+                    painter.image(
+                        texture.id(),
+                        image_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE.gamma_multiply(opacity),
+                    );
+                    rect = text_area;
+                }
                 (rect, BODY_TEXT_MAX)
             };
             if !editing {
@@ -1653,6 +1734,44 @@ impl BoardView {
         if !protected && ui.button("Due date…").on_hover_text("Ctrl+D").clicked() {
             self.pending_due = Some(targets.to_vec());
             ui.close();
+        }
+        if !many
+            && ui
+                .button("Attach file…")
+                .on_hover_text("Or drop files on the note")
+                .clicked()
+        {
+            output.pick_files_for = Some(note.id.clone());
+            ui.close();
+        }
+        if !many && !note.attachments.is_empty() {
+            ui.menu_button(format!("Attachments ({})", note.attachments.len()), |ui| {
+                for attachment in &note.attachments {
+                    ui.horizontal(|ui| {
+                        let label = format!(
+                            "{}  ({})",
+                            attachment.name,
+                            crate::attach::size_label(attachment.size)
+                        );
+                        if ui.button(label).on_hover_text("Open").clicked() {
+                            let path =
+                                crate::attach::stored_path(context.attachments_dir, attachment);
+                            output.open = Some(path.display().to_string());
+                            ui.close();
+                        }
+                        if ui
+                            .small_button(RichText::new("Remove").color(theme::SAVE_ERROR))
+                            .clicked()
+                        {
+                            output.commands.push(Command::Detach {
+                                id: note.id.clone(),
+                                file: attachment.file.clone(),
+                            });
+                            ui.close();
+                        }
+                    });
+                }
+            });
         }
         if ui.button("Snooze 1 hour").clicked() {
             if let Some(until) = snooze_after(context.now_utc_ms, 60, context.tz) {
@@ -2736,6 +2855,83 @@ fn leaf_body_rect(
     )
 }
 
+/// Decode an image file into a texture no larger than 512 px on a side.
+fn load_thumbnail(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    name: &str,
+) -> Option<egui::TextureHandle> {
+    let image = image::open(path).ok()?.thumbnail(512, 512).to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(ctx.load_texture(
+        format!("attachment:{name}"),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+/// Split a sticky's body between an image (top) and its text (below).
+fn split_for_image(body: Rect, has_text: bool) -> (Rect, Rect) {
+    if !has_text {
+        return (
+            body,
+            Rect::from_min_max(body.left_bottom(), body.right_bottom()),
+        );
+    }
+    let split = body.top() + body.height() * 0.6;
+    (
+        Rect::from_min_max(body.min, pos2(body.right(), split)),
+        Rect::from_min_max(pos2(body.left(), split), body.max),
+    )
+}
+
+/// The attachment chip at a sticky's bottom-right: "2 files".
+fn paint_attachment_chip(
+    painter: &egui::Painter,
+    card: Rect,
+    note: &Note,
+    zoom: f32,
+    opacity: f32,
+) -> Option<Rect> {
+    if note.attachments.is_empty() {
+        return None;
+    }
+    let font_size = (11.0 * zoom).clamp(4.0, 14.0);
+    let padding = (theme::NOTE_PADDING * zoom).max(2.0);
+    // The bundled fonts have no paperclip glyph, so the chip uses words.
+    let count = note.attachments.len();
+    let label = if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{count} files")
+    };
+    let galley = painter.layout_no_wrap(
+        label,
+        FontId::proportional(font_size),
+        dim(theme::NOTE_INK, opacity),
+    );
+    let size = galley.size() + vec2(8.0 * zoom, 2.0 * zoom);
+    let pill = Rect::from_min_size(
+        pos2(
+            card.right() - padding - size.x,
+            card.bottom() - padding - galley.size().y - 2.0 * zoom,
+        ),
+        size,
+    );
+    painter.rect_filled(
+        pill,
+        (4.0 * zoom) as u8,
+        dim(theme::NOTE_SHADOW, opacity * 0.9),
+    );
+    painter.galley(
+        pill.min + vec2(4.0 * zoom, zoom),
+        galley,
+        Color32::TRANSPARENT,
+    );
+    Some(pill)
+}
+
 fn body_job(text: &str, size: f32, color: Color32, wrap_width: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::simple(
         text.to_owned(),
@@ -3539,6 +3735,7 @@ mod tests {
             now_utc_ms: 0,
             tz: TZ,
             hide_done: false,
+            attachments_dir: std::path::Path::new("."),
         };
         let screen = geometry
             .screen_rect(&root, &view.camera, canvas)

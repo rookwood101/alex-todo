@@ -917,3 +917,88 @@ fn ctrl_shift_enter_closes_the_selection_without_doing_it() {
     assert_eq!(note.status, Status::Done);
     assert!(note.closed);
 }
+
+#[test]
+fn an_attached_image_shows_as_a_thumbnail_and_can_be_removed_and_undone() {
+    let mut headless = Headless::new("app-attach-image");
+    add_note(&mut headless.app, "receipt");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+
+    let source = scratch_dir("app-attach-image-src").join("scan.png");
+    std::fs::create_dir_all(source.parent().expect("parent")).expect("dir");
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 30, 30, 255]))
+        .save(&source)
+        .expect("write png");
+
+    headless.app.attach_files(Some(id.clone()), &[source]);
+    headless.run_frame(Vec::new());
+    let note = headless.app.board.note(&id).expect("note").clone();
+    assert_eq!(note.attachments.len(), 1);
+    assert_eq!(note.attachments[0].name, "scan.png");
+    let stored = crate::attach::stored_path(
+        &crate::attach::dir_for_db(headless.app.paths.db()),
+        &note.attachments[0],
+    );
+    assert!(stored.exists(), "the file is copied into the board folder");
+    assert!(
+        headless.app.view.has_thumbnail(&note.attachments[0].file),
+        "the image decoded into a thumbnail"
+    );
+
+    headless
+        .app
+        .apply_commands(
+            vec![Command::Detach {
+                id: id.clone(),
+                file: note.attachments[0].file.clone(),
+            }],
+            "test",
+        )
+        .expect("detach");
+    assert!(
+        headless
+            .app
+            .board
+            .note(&id)
+            .expect("note")
+            .attachments
+            .is_empty()
+    );
+    headless.app.undo();
+    assert_eq!(
+        headless
+            .app
+            .board
+            .note(&id)
+            .expect("note")
+            .attachments
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn files_attached_with_no_target_become_a_new_inbox_note() {
+    let mut headless = Headless::new("app-attach-loose");
+    let source = scratch_dir("app-attach-loose-src").join("minutes.txt");
+    std::fs::create_dir_all(source.parent().expect("parent")).expect("dir");
+    std::fs::write(&source, "hello").expect("write");
+    headless.app.attach_files(None, &[source]);
+    let note = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .find(|note| note.text == "minutes.txt")
+        .expect("new note named after the file");
+    assert_eq!(note.attachments.len(), 1);
+    let inbox = headless
+        .app
+        .board
+        .notes
+        .iter()
+        .find(|n| n.inbox)
+        .expect("inbox");
+    assert_eq!(note.parent.as_deref(), Some(inbox.id.as_str()));
+}

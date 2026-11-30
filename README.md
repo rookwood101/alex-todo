@@ -68,7 +68,7 @@ If <code>cargo</code> is not on PATH:
     & "$rustBin\cargo.exe" run --release --bin rustboard
 
 The first launch creates <code>%LOCALAPPDATA%\Rustboard\</code> with
-<code>board.sqlite3</code>, <code>backups/</code>, <code>logs/</code> and
+<code>board.sqlite3</code>, <code>attachments/</code>, <code>backups/</code>, <code>logs/</code> and
 <code>config.json</code> (created on first save). <code>RUSTBOARD_HOME</code> relocates the whole
 folder; the CLI and MCP server also accept <code>--db &lt;path&gt;</code>. To build and code-sign
 all three binaries:
@@ -96,6 +96,7 @@ all three binaries:
 | Click "+" in a container's header | New note inside that container |
 | Click the "!" slot / Ctrl+I | Toggle important (shown as a red "!") |
 | Ctrl+D / right-click → Due date… | Set or clear the due date of the selection (type a phrase, pick Today/Tomorrow/Next week/Weekend, or click a day in the calendar); the reminder follows the due date unless set separately |
+| Drop files on a note / right-click → Attach file… | Attach files (copied into the board folder); the first image shows on the note; right-click → Attachments to open or remove |
 | Drag the dot on a note's right edge (shown on hover) | Draw an arrow to another note |
 | Right-click an arrow | Delete the link (or select it and press Delete) |
 | Right-click a note | Edit, done/reopen, important, snooze, unpin, group/ungroup, delete (acts on the whole selection) |

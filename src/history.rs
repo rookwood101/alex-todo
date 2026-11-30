@@ -1060,7 +1060,8 @@ const NOTE_UPDATE_SQL: &str = "UPDATE notes SET
         snooze_tz = :snooze_tz,
         snooze_utc_ms = :snooze_utc_ms,
         completed_at_utc_ms = :completed_at,
-        closed = :closed
+        closed = :closed,
+        attachments = :attachments
     WHERE id = :id";
 
 const NOTE_REPLACE_SQL: &str = "UPDATE notes SET
@@ -1090,7 +1091,8 @@ const NOTE_REPLACE_SQL: &str = "UPDATE notes SET
         snooze_tz = :snooze_tz,
         snooze_utc_ms = :snooze_utc_ms,
         completed_at_utc_ms = :completed_at,
-        closed = :closed
+        closed = :closed,
+        attachments = :attachments
     WHERE id = :id";
 
 const NOTE_INSERT_SQL: &str = "INSERT INTO notes
@@ -1098,13 +1100,13 @@ const NOTE_INSERT_SQL: &str = "INSERT INTO notes
          color, important, status, source, created_at_utc_ms, updated_at_utc_ms,
          deleted_at_utc_ms, version, due_local, due_tz, due_utc_ms, remind_local,
          remind_tz, remind_utc_ms, reminded_at_utc_ms, snooze_local, snooze_tz,
-         snooze_utc_ms, completed_at_utc_ms, closed)
+         snooze_utc_ms, completed_at_utc_ms, closed, attachments)
     VALUES
         (:id, :text, :role, :parent_id, :layout_mode, :pos_x, :pos_y, :sort_order,
          :color, :important, :status, :source, :created_at, :updated_at,
          :deleted_at, :version, :due_local, :due_tz, :due_utc_ms, :remind_local,
          :remind_tz, :remind_utc_ms, :reminded_at, :snooze_local, :snooze_tz,
-         :snooze_utc_ms, :completed_at, :closed)";
+         :snooze_utc_ms, :completed_at, :closed, :attachments)";
 
 fn write_note(conn: &Connection, note: &Note, mode: WriteMode) -> Result<(), HistoryError> {
     let (due_local, due_tz, due_utc_ms) = time_columns(note.due.as_ref())?;
@@ -1114,6 +1116,7 @@ fn write_note(conn: &Connection, note: &Note, mode: WriteMode) -> Result<(), His
     let role = note.inbox.then_some("inbox");
     let important = i64::from(note.important);
     let closed = i64::from(note.closed);
+    let attachments = serde_json::to_string(&note.attachments)?;
     let layout_mode = note.layout.as_str();
     let status = note.status.as_str();
 
@@ -1129,6 +1132,7 @@ fn write_note(conn: &Connection, note: &Note, mode: WriteMode) -> Result<(), His
         (":color", &note.color),
         (":important", &important),
         (":closed", &closed),
+        (":attachments", &attachments),
         (":status", &status),
         (":source", &note.source),
         (":created_at", &note.created_at_utc_ms),
