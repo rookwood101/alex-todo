@@ -1215,8 +1215,12 @@ impl BoardView {
                         (Some(spec), _) => due_label(spec, context.now_utc_ms).map_or_else(
                             || spec.local.replace('T', " "),
                             |(label, _)| {
-                                let exact = spec.local.replace('T', " ");
-                                format!("{label}  ({})", exact.get(..16).unwrap_or(&exact))
+                                let exact = spec
+                                    .local
+                                    .parse::<jiff::civil::DateTime>()
+                                    .map(|civil| civil.strftime("%a %Y-%m-%d %H:%M").to_string())
+                                    .unwrap_or_else(|_| spec.local.replace('T', " "));
+                                format!("{label}  ({exact})")
                             },
                         ),
                         (None, true) => "Type a date or pick one below".to_owned(),
@@ -2439,11 +2443,15 @@ fn due_label(due: &TimeSpec, now_utc_ms: i64) -> Option<(String, DueState)> {
         1 => format!("tomorrow {time}"),
         -1 => format!("yesterday {time}"),
         2..=6 => format!("{} {time}", weekday_short(local.date().weekday())),
-        _ if local.year() == today.year() => {
-            format!("{} {}", local.day(), month_short(local.month()))
-        }
-        _ => format!(
+        _ if local.year() == today.year() => format!(
             "{} {} {}",
+            weekday_short(local.date().weekday()),
+            local.day(),
+            month_short(local.month())
+        ),
+        _ => format!(
+            "{} {} {} {}",
+            weekday_short(local.date().weekday()),
             local.day(),
             month_short(local.month()),
             local.year()
@@ -3484,8 +3492,8 @@ mod tests {
             ("2026-11-23T09:00:00", "tomorrow 09:00", DueState::Later),
             ("2026-11-21T09:00:00", "yesterday 09:00", DueState::Overdue),
             ("2026-11-27T16:00:00", "Fri 16:00", DueState::Later),
-            ("2026-12-25T09:00:00", "25 Dec", DueState::Later),
-            ("2027-01-02T09:00:00", "2 Jan 2027", DueState::Later),
+            ("2026-12-25T09:00:00", "Fri 25 Dec", DueState::Later),
+            ("2027-01-02T09:00:00", "Sat 2 Jan 2027", DueState::Later),
         ];
         for (local, label, state) in cases {
             assert_eq!(
