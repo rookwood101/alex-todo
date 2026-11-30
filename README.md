@@ -88,6 +88,7 @@ all three binaries:
 | Drag on empty canvas | Select the notes inside the box |
 | Ctrl+A | Select all notes |
 | Click a note's checkbox / Ctrl+Enter | Toggle done (Ctrl+Enter acts on the selection) |
+| Ctrl+Shift+Enter / right-click → Close (won't do) | Finish the selection without doing it: a ✕ instead of a ✓, no strike-through; Reopen undoes it |
 | Hide done (toolbar) | Hide done notes that have no open children |
 | Delete or Backspace | Delete the selection (containers take their children); Undo is offered |
 | Drag a note (or the selection); while editing, drag by the card's edge | Drop on a note's left/right edge to reorder next to it, on its middle to nest inside it, on empty canvas to pin it there |

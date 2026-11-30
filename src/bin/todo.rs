@@ -37,6 +37,7 @@ Commands:
   set ID [--text T] [--due WHEN] [--remind WHEN]
          [--important yes|no] [--snooze WHEN] [--unsnooze]
   done ID                Mark a note done
+  close ID               Close a note without doing it (won't do)
   reopen ID              Reopen a note (re-arms its reminder)
   delete ID              Soft-delete a note and its subtree
   restore ID             Restore a deleted subtree
@@ -149,6 +150,7 @@ fn dispatch(
             out,
             err,
         ),
+        "close" => simple(&mut store, args, |id| Command::Close { id }, json, out, err),
         "reopen" => simple(
             &mut store,
             args,
@@ -371,6 +373,7 @@ fn list(store: &Store, json: bool, out: &mut dyn Write) -> Result<i32, String> {
 fn status_label(note: &Note) -> &'static str {
     match note.status {
         Status::Open => "open",
+        Status::Done if note.closed => "closed",
         Status::Done => "done",
     }
 }

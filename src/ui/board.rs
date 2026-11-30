@@ -1019,15 +1019,16 @@ impl BoardView {
                 .commands
                 .extend(toggle_important_commands(context.board, &self.selected));
         }
-        let (escape, delete, enter, select_all, toggle_done) = ctx.input_mut(|input| {
+        let (escape, delete, enter, select_all, toggle_done, close) = ctx.input_mut(|input| {
             let escape = !self.selected.is_empty() || !self.selected_edges.is_empty();
             let escape = escape && input.consume_key(Modifiers::NONE, Key::Escape);
             let delete = input.consume_key(Modifiers::NONE, Key::Delete)
                 | input.consume_key(Modifiers::NONE, Key::Backspace);
+            let close = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
             let toggle_done = input.consume_key(Modifiers::COMMAND, Key::Enter);
             let enter = input.consume_key(Modifiers::NONE, Key::Enter);
             let select_all = input.consume_key(Modifiers::COMMAND, Key::A);
-            (escape, delete, enter, select_all, toggle_done)
+            (escape, delete, enter, select_all, toggle_done, close)
         });
 
         if escape {
@@ -1071,6 +1072,11 @@ impl BoardView {
             output
                 .commands
                 .extend(toggle_done_commands(context.board, &self.selected));
+        }
+        if close {
+            output
+                .commands
+                .extend(close_commands(context.board, &self.selected));
         }
         if select_all {
             self.selected = context
@@ -1420,7 +1426,7 @@ impl BoardView {
             let title_left = if note.inbox {
                 screen.left() + padding
             } else {
-                paint_checkbox(painter, checkbox, done, palette.ink, opacity);
+                paint_checkbox(painter, checkbox, done, note.closed, palette.ink, opacity);
                 checkbox.right() + padding * 0.75
             };
             let bang = important_rect(header, self.camera.zoom);
@@ -1513,7 +1519,8 @@ impl BoardView {
                     max_text,
                     self.camera.zoom,
                     text_color,
-                    done,
+                    // Closed notes are dimmed but not struck through.
+                    done && !note.closed,
                     canvas_rect,
                 );
             }
@@ -1610,6 +1617,17 @@ impl BoardView {
             output
                 .commands
                 .extend(toggle_done_commands(context.board, targets));
+            ui.close();
+        }
+        let close = close_commands(context.board, targets);
+        if !protected
+            && !close.is_empty()
+            && ui
+                .button("Close (won't do)")
+                .on_hover_text("Finish without doing it (Ctrl+Shift+Enter)")
+                .clicked()
+        {
+            output.commands.extend(close);
             ui.close();
         }
         if !protected {
@@ -2515,9 +2533,26 @@ fn checkbox_rect(header: Rect, zoom: f32) -> Rect {
     )
 }
 
-fn paint_checkbox(painter: &egui::Painter, rect: Rect, done: bool, ink: Color32, opacity: f32) {
+fn paint_checkbox(
+    painter: &egui::Painter,
+    rect: Rect,
+    done: bool,
+    closed: bool,
+    ink: Color32,
+    opacity: f32,
+) {
     let corner = (rect.width() * 0.2) as u8;
-    if done {
+    if closed {
+        // Closed (won't do): a muted box with a cross instead of a tick.
+        painter.rect_filled(rect, corner, dim(theme::TEXT_MUTED, opacity));
+        let inset = rect.shrink(rect.width() * 0.26);
+        let stroke = Stroke::new(
+            (rect.width() * 0.14).max(1.0),
+            dim(theme::CANVAS_BG, opacity),
+        );
+        painter.line_segment([inset.left_top(), inset.right_bottom()], stroke);
+        painter.line_segment([inset.right_top(), inset.left_bottom()], stroke);
+    } else if done {
         painter.rect_filled(rect, corner, dim(theme::ACCENT, opacity));
         let width = rect.width();
         let points = vec![
@@ -2596,6 +2631,18 @@ fn toggle_important_commands(board: &Board, targets: &[NoteId]) -> Vec<Command> 
 }
 
 /// Complete every open target, or reopen them all when every target is done.
+/// Close (won't do) every target that is not already closed or the Inbox.
+fn close_commands(board: &Board, targets: &[NoteId]) -> Vec<Command> {
+    targets
+        .iter()
+        .filter_map(|id| board.note(id))
+        .filter(|note| !note.inbox && !note.closed)
+        .map(|note| Command::Close {
+            id: note.id.clone(),
+        })
+        .collect()
+}
+
 fn toggle_done_commands(board: &Board, targets: &[NoteId]) -> Vec<Command> {
     let notes: Vec<&Note> = targets
         .iter()

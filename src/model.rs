@@ -95,6 +95,9 @@ pub struct Note {
     /// The one Inbox container (cannot be deleted, completed or moved).
     #[serde(default)]
     pub inbox: bool,
+    /// Finished without being done (won't do). Only set on done notes.
+    #[serde(default)]
+    pub closed: bool,
     pub status: Status,
     pub source: String,
     pub due: Option<TimeSpec>,
@@ -212,7 +215,7 @@ const NOTE_COLUMNS: &str = "id, text, role, parent_id, layout_mode, pos_x, pos_y
      created_at_utc_ms, updated_at_utc_ms, deleted_at_utc_ms, version,
      due_local, due_tz, due_utc_ms,
      remind_local, remind_tz, remind_utc_ms, reminded_at_utc_ms,
-     snooze_local, snooze_tz, snooze_utc_ms, completed_at_utc_ms";
+     snooze_local, snooze_tz, snooze_utc_ms, completed_at_utc_ms, closed";
 
 const GROUP_COLUMNS: &str =
     "id, name, color, sort_order, created_at_utc_ms, updated_at_utc_ms, deleted_at_utc_ms, version";
@@ -361,6 +364,7 @@ struct RawNote {
     snooze_tz: Option<String>,
     snooze_utc_ms: Option<i64>,
     completed_at_utc_ms: Option<i64>,
+    closed: i64,
 }
 
 impl RawNote {
@@ -393,6 +397,7 @@ impl RawNote {
             snooze_tz: row.get(24)?,
             snooze_utc_ms: row.get(25)?,
             completed_at_utc_ms: row.get(26)?,
+            closed: row.get(27)?,
         })
     }
 
@@ -416,6 +421,11 @@ impl RawNote {
             0 => false,
             1 => true,
             value => return Err(bad(format!("important must be 0 or 1, not {value}"))),
+        };
+        let closed = match self.closed {
+            0 => false,
+            1 => true,
+            value => return Err(bad(format!("closed must be 0 or 1, not {value}"))),
         };
         let pos = match (layout, self.pos_x, self.pos_y) {
             (LayoutMode::Pinned, Some(x), Some(y)) => Some(Point {
@@ -459,6 +469,7 @@ impl RawNote {
             color: self.color,
             important,
             inbox,
+            closed,
             status,
             source: self.source,
             due,
@@ -651,6 +662,7 @@ mod tests {
             sort_order: 0,
             color: 0,
             important: 0,
+            closed: 0,
             status: "open".to_owned(),
             source: "human".to_owned(),
             created_at_utc_ms: 1,

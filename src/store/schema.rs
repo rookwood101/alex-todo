@@ -67,6 +67,10 @@ pub fn migrations() -> Migrations {
             "0003_containers.sql",
             include_str!("../../migrations/0003_containers.sql"),
         ),
+        (
+            "0004_closed.sql",
+            include_str!("../../migrations/0004_closed.sql"),
+        ),
     ])
     .expect("embedded migrations have valid names and unique versions")
 }
@@ -261,7 +265,7 @@ mod tests {
             .expect("query history")
             .collect::<rusqlite::Result<Vec<_>>>()
             .expect("read history");
-        assert_eq!(versions, vec![1, 2, 3]);
+        assert_eq!(versions, vec![1, 2, 3, 4]);
 
         // The FTS table was created by 0002 (FTS5 is compiled in bundled-full).
         let fts_sql: String = conn
@@ -280,7 +284,7 @@ mod tests {
         let on_disk = Migrations::from_dir(&dir).expect("migrations folder reads");
         let embedded = migrations();
 
-        assert_eq!(embedded.latest_version(), 3);
+        assert_eq!(embedded.latest_version(), 4);
         assert_eq!(on_disk.len(), embedded.len());
         for (disk, built) in on_disk.migrations().iter().zip(embedded.migrations()) {
             assert_eq!(disk.version, built.version);
