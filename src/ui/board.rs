@@ -1409,16 +1409,9 @@ impl BoardView {
                         max_text,
                         self.camera.zoom,
                     );
-                    let editor = egui::TextEdit::multiline(&mut self.edit_buffer)
-                        .id(editor_id)
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::ZERO)
-                        .background_color(Color32::TRANSPARENT)
-                        .text_color(palette.ink)
-                        .font(FontId::proportional(font_size))
-                        .desired_width(editor_rect.width())
-                        .align(Align2::CENTER_CENTER)
-                        .min_size(editor_rect.size());
+                    let mut layouter = body_layouter(font_size, palette.ink);
+                    let editor = body_editor(&mut self.edit_buffer, editor_rect, &mut layouter)
+                        .id(editor_id);
                     let response = ui.put(editor_rect, editor);
                     if self.focus_requested.as_deref() == Some(note.id.as_str()) {
                         response.request_focus();
@@ -2514,7 +2507,40 @@ fn body_job(text: &str, size: f32, color: Color32, wrap_width: f32) -> egui::tex
         wrap_width,
     );
     job.halign = egui::Align::Center;
+    // The editor keeps trailing spaces while typing; keep them here too so the
+    // text does not move when editing starts or ends.
+    job.keep_trailing_whitespace = true;
     job
+}
+
+/// The layouter the inline editor uses: the same job as [paint_body_text], so
+/// text sits in the same place while editing and after.
+fn body_layouter(
+    size: f32,
+    color: Color32,
+) -> impl FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> {
+    move |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+        ui.fonts_mut(|fonts| fonts.layout_job(body_job(text.as_str(), size, color, wrap_width)))
+    }
+}
+
+/// The inline note editor: exactly `rect`, text centred like the painted body.
+fn body_editor<'t>(
+    buffer: &'t mut String,
+    rect: Rect,
+    layouter: &'t mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley>,
+) -> egui::TextEdit<'t> {
+    egui::TextEdit::multiline(buffer)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .background_color(Color32::TRANSPARENT)
+        .desired_width(rect.width())
+        // The default is four rows, which makes the editor taller than the
+        // body rect and pushes centred text down.
+        .desired_rows(1)
+        .align(Align2::CENTER_CENTER)
+        .min_size(rect.size())
+        .layouter(layouter)
 }
 
 /// The largest font size (in screen points) at which `text` fits `rect`
@@ -2694,6 +2720,45 @@ mod tests {
             let at_two = fit_font_size(painter, text, zoomed, BODY_TEXT_MAX, 2.0);
             assert!((at_two / at_one - 2.0).abs() < 0.25, "{at_one} {at_two}");
         });
+    }
+
+    #[test]
+    fn editor_text_sits_exactly_where_the_painted_text_does() {
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(232.0, 110.0));
+        for text in [
+            "hello world",
+            "Buy milk and eggs and then go home",
+            "line one\nline two",
+            "trailing ",
+        ] {
+            let ctx = egui::Context::default();
+            let mut buffer = text.to_owned();
+            let mut rows = None;
+            // Two frames: the first loads the fonts.
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let painter = ui.painter();
+                    let size = fit_font_size(painter, &buffer, rect, BODY_TEXT_MAX, 1.0);
+                    let galley =
+                        painter.layout_job(body_job(&buffer, size, Color32::WHITE, rect.width()));
+                    let origin = rect.center() - galley.rect.center().to_vec2();
+                    let painted = galley.rows[0].rect().translate(origin.to_vec2());
+                    let mut layouter = body_layouter(size, Color32::WHITE);
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    let edit = body_editor(&mut buffer, rect, &mut layouter).show(&mut child);
+                    let offset = edit.galley_pos.to_vec2() - vec2(edit.galley.rect.left(), 0.0);
+                    let edited = edit.galley.rows[0].rect().translate(offset);
+                    rows = Some((painted, edited, edit.response.rect));
+                });
+                out.textures_delta.clear();
+            }
+            let (painted, edited, editor) = rows.expect("ran");
+            assert!(
+                (painted.min - edited.min).length() < 0.5,
+                "{text:?}: painted {painted:?}, edited {edited:?}"
+            );
+            assert_eq!(editor.height(), rect.height(), "{text:?}");
+        }
     }
 
     fn store(name: &str) -> Store {
