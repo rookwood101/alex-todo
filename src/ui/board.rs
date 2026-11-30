@@ -1528,7 +1528,12 @@ impl BoardView {
                 opacity,
             );
 
-            let label_font = (theme::NOTE_TEXT_SIZE * self.camera.zoom * 0.9).max(4.0);
+            // Far out, a card is a dot: draw just the card, no controls.
+            if screen.width() < MIN_DETAILED_CARD || screen.height() < MIN_DETAILED_CARD * 0.6 {
+                continue;
+            }
+            let label_font =
+                (theme::NOTE_TEXT_SIZE * self.camera.zoom * 0.9).clamp(4.0, MAX_SCREEN_FONT);
             let text_color = if done {
                 dim(palette.ink, opacity * 0.45)
             } else {
@@ -2906,6 +2911,10 @@ const CONTAINER_TEXT_MAX: f32 = 20.0;
 /// Smallest note text size, in world units. Small enough that any realistic
 /// text fits its note; zoom in to read it.
 const BODY_TEXT_MIN: f32 = 0.05;
+/// Largest on-screen font size, in points: egui rasterizes every glyph.
+const MAX_SCREEN_FONT: f32 = 400.0;
+/// Cards smaller than this on screen (points) are drawn without controls.
+const MIN_DETAILED_CARD: f32 = 24.0;
 /// Text smaller than this on screen (points) is not drawn: zoom in to read it.
 const MIN_PAINTED_TEXT: f32 = 2.0;
 
@@ -3136,8 +3145,9 @@ fn body_editor<'t>(
 /// at the screen size changes with zoom.
 fn fit_font_size(painter: &egui::Painter, text: &str, rect: Rect, max: f32, zoom: f32) -> f32 {
     let zoom = zoom.max(1e-3);
-    // Never 0: egui cannot lay out a zero-size font.
-    let screen = |world: f32| (world * zoom).max(0.01);
+    // Never 0 (egui cannot lay out a zero-size font) and never so large that
+    // glyphs cannot be rasterized; deep zoom shows a few big letters anyway.
+    let screen = |world: f32| (world * zoom).clamp(0.01, MAX_SCREEN_FONT);
     if text.trim().is_empty() {
         return screen(max);
     }
@@ -3179,7 +3189,9 @@ fn paint_body_text(
     }
     let size = fit_font_size(painter, text, rect, max, zoom);
     if size < MIN_PAINTED_TEXT {
-        // Too small to read; laying it out every frame only costs time.
+        // Too small to read, and laying it out every frame only costs time:
+        // draw faint bars where the text is, so the note does not look empty.
+        paint_text_placeholder(&painter.with_clip_rect(rect.intersect(clip)), rect, color);
         return None;
     }
     let galley = painter.layout_job(body_job(text, size, color, rect.width()));
@@ -3196,6 +3208,25 @@ fn paint_body_text(
     }
     painter.galley(origin, galley.clone(), color);
     Some((galley, origin))
+}
+
+/// Three faint bars of decreasing width standing in for unreadably small text.
+fn paint_text_placeholder(painter: &egui::Painter, rect: Rect, color: Color32) {
+    if rect.width() < 3.0 || rect.height() < 3.0 {
+        return;
+    }
+    let fill = color.gamma_multiply(0.35);
+    let bar = (rect.height() * 0.12).max(1.0);
+    let gap = bar * 0.9;
+    let total = 3.0 * bar + 2.0 * gap;
+    let mut top = rect.center().y - total * 0.5;
+    for fraction in [0.9, 0.75, 0.5] {
+        let width = rect.width() * fraction;
+        let bar_rect =
+            Rect::from_min_size(pos2(rect.center().x - width * 0.5, top), vec2(width, bar));
+        painter.rect_filled(bar_rect, bar * 0.5, fill);
+        top += bar + gap;
+    }
 }
 
 /// Opacity for a note: only an active snooze dims it.

@@ -1126,3 +1126,32 @@ fn zooming_a_board_with_a_very_long_note_stays_fast() {
     }
     eprintln!("60 zoom frames: {:?}", start.elapsed());
 }
+
+#[test]
+fn extreme_zoom_in_and_out_paints_without_trouble() {
+    let mut headless = Headless::new("app-extreme-zoom");
+    add_note(
+        &mut headless.app,
+        &"a long note with lots of text ".repeat(200),
+    );
+    add_note(&mut headless.app, "short");
+    headless.run_frame(Vec::new());
+    let id = headless.note_ids()[0].clone();
+    let center = headless.note_rect(&id).center();
+    let canvas = headless.app.canvas_rect;
+    for zoom in [1e-5_f32, 0.01, 0.1, 50.0, 5_000.0] {
+        let mut camera = headless.app.view.camera();
+        let world = camera.screen_to_world(center, canvas);
+        camera.zoom = zoom;
+        camera.center = [world.x, world.y];
+        headless.app.view.set_camera(camera);
+        let start = std::time::Instant::now();
+        headless.run_frame(Vec::new());
+        headless.run_frame(Vec::new());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "zoom {zoom} took {:?}",
+            start.elapsed()
+        );
+    }
+}
